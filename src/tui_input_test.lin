@@ -1,0 +1,199 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun ExpectKey(t: ^testing.Test, ev: InputEvent, wantKind: String, wantCtrl: Bool, wantAlt: Bool, wantShift: Bool) {
+	match ev {
+		.Key(ke) => {
+			let gotKind: String = match ke.code {
+				.Char(s) => "Char:" + s
+				.Enter => "Enter"
+				.Esc => "Esc"
+				.Backspace => "Backspace"
+				.Tab => "Tab"
+				.BackTab => "BackTab"
+				.Up => "Up"
+				.Down => "Down"
+				.Left => "Left"
+				.Right => "Right"
+				.Home => "Home"
+				.End => "End"
+				.PageUp => "PageUp"
+				.PageDown => "PageDown"
+				.Delete => "Delete"
+				.Insert => "Insert"
+				.F(n) => "F:" + n.ToString()
+			}
+			t.Equal(gotKind, wantKind)
+			t.Equal(ke.ctrl, wantCtrl)
+			t.Equal(ke.alt, wantAlt)
+			t.Equal(ke.shift, wantShift)
+		}
+		_ => t.Fail("expected Key event, wanted " + wantKind)
+	}
+}
+
+@Test
+fun TestParseKeysModifiersAndUtf8(t: ^testing.Test) {
+	let raw = "a中\r\n\t\x7F\x1B\x03\x1Bx\x1B[A\x1B[B\x1B[C\x1B[D\x1B[H\x1B[F\x1B[Z\x1B[1;5C\x1B[5~\x1B[6~\x1B[3~\x1B[2~\x1BOP\x1B[24~"
+	let evts = match ParseInputEvents(raw.Bytes()) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(evts.Len(), 21)
+	ExpectKey(t, evts[0], "Char:a", false, false, false)
+	ExpectKey(t, evts[1], "Char:中", false, false, false)
+	ExpectKey(t, evts[2], "Enter", false, false, false)
+	ExpectKey(t, evts[3], "Tab", false, false, false)
+	ExpectKey(t, evts[4], "Backspace", false, false, false)
+	// \x1b followed by \x03 decodes as Alt+Ctrl+c
+	ExpectKey(t, evts[5], "Char:c", true, true, false)
+	ExpectKey(t, evts[6], "Char:x", false, true, false)
+	ExpectKey(t, evts[7], "Up", false, false, false)
+	ExpectKey(t, evts[8], "Down", false, false, false)
+	ExpectKey(t, evts[9], "Right", false, false, false)
+	ExpectKey(t, evts[10], "Left", false, false, false)
+	ExpectKey(t, evts[11], "Home", false, false, false)
+	ExpectKey(t, evts[12], "End", false, false, false)
+	ExpectKey(t, evts[13], "BackTab", false, false, true)
+	ExpectKey(t, evts[14], "Right", true, false, false)
+	ExpectKey(t, evts[15], "PageUp", false, false, false)
+	ExpectKey(t, evts[16], "PageDown", false, false, false)
+	ExpectKey(t, evts[17], "Delete", false, false, false)
+	ExpectKey(t, evts[18], "Insert", false, false, false)
+	ExpectKey(t, evts[19], "F:1", false, false, false)
+	ExpectKey(t, evts[20], "F:12", false, false, false)
+}
+
+@Test
+fun TestParseSgrMouseAndBracketedPaste(t: ^testing.Test) {
+	let raw = "\x1B[<0;10;5M\x1B[<0;10;5m\x1B[<32;11;6M\x1B[<35;12;7M\x1B[<64;3;4M\x1B[<65;3;4M\x1B[200~hello\nworld\x1B[201~"
+	let evts = match ParseInputEvents(raw.Bytes()) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(evts.Len(), 7)
+	match evts[0] {
+		.Mouse(m) => {
+			t.Assert(match m.kind {
+				.Down => true
+				_ => false
+			})
+			t.Equal(m.button, 0u8)
+			t.Equal(m.x, 9)
+			t.Equal(m.y, 4)
+		}
+		_ => t.Fail("expected mouse down")
+	}
+	match evts[1] {
+		.Mouse(m) => t.Assert(match m.kind {
+			.Up => true
+			_ => false
+		})
+		_ => t.Fail("expected mouse up")
+	}
+	match evts[2] {
+		.Mouse(m) => t.Assert(match m.kind {
+			.Drag => true
+			_ => false
+		})
+		_ => t.Fail("expected mouse drag")
+	}
+	match evts[3] {
+		.Mouse(m) => t.Assert(match m.kind {
+			.Move => true
+			_ => false
+		})
+		_ => t.Fail("expected mouse move")
+	}
+	match evts[4] {
+		.Mouse(m) => t.Assert(match m.kind {
+			.ScrollUp => true
+			_ => false
+		})
+		_ => t.Fail("expected scroll up")
+	}
+	match evts[5] {
+		.Mouse(m) => t.Assert(match m.kind {
+			.ScrollDown => true
+			_ => false
+		})
+		_ => t.Fail("expected scroll down")
+	}
+	match evts[6] {
+		.Paste(s) => t.Equal(s, "hello\nworld")
+		_ => t.Fail("expected bracketed paste")
+	}
+}
+
+@Test
+fun TestParseInputLimitsAndMalformed(t: ^testing.Test) {
+	let limits = TuiLimits{ maxInputBytes: 8 }
+	let okData = "12345678"
+	match ParseInputEventsWithLimits(okData.Bytes(), limits) {
+		.Ok(evts) => t.Equal(evts.Len(), 8)
+		.Err(e) => t.Fail("exact limit should pass: " + e.ToString())
+	}
+	let overData = "123456789"
+	match ParseInputEventsWithLimits(overData.Bytes(), limits) {
+		.Ok(_) => t.Fail("limit + 1 must return LimitExceeded")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+
+	// Trailing ESC, truncated CSI, OSC with BEL/ST, unknown CSI, invalid UTF-8 bytes
+	let weird = "\x1B[999;1;2\x1B]0;title\x07\x1BPignored\x1B\\\x1B[?25h\x1B[12;34x\x1B"
+	match ParseInputEvents(weird.Bytes()) {
+		.Ok(evts) => t.Equal(evts.Len(), 1)
+		.Err(e) => t.Fail(e.ToString())
+	}
+}
+
+@Test
+fun TestParseInputFuzz500(t: ^testing.Test) {
+	var seed: U64 = 0x9E3779B97F4A7C15u64
+	var caseIdx: I64 = 0
+	var totalEvents: I64 = 0
+	let buf: List[U8] = []
+	for caseIdx < 500 {
+		buf.Clear()
+		seed = seed ^ seed << 13u64
+		seed = seed ^ seed >> 7u64
+		seed = seed ^ seed << 17u64
+		let len = (seed % 64u64) as I64
+		var j: I64 = 0
+		for j < len {
+			seed = seed ^ seed << 13u64
+			seed = seed ^ seed >> 7u64
+			seed = seed ^ seed << 17u64
+			let sel = (seed % 10u64) as I64
+			if sel == 0 {
+				buf.Push(0x1Bu8)
+			} else if sel == 1 {
+				buf.Push(b'[')
+			} else if sel == 2 {
+				buf.Push(b'<')
+			} else if sel == 3 {
+				buf.Push(b';')
+			} else if sel == 4 {
+				buf.Push(b'~')
+			} else {
+				buf.Push((seed & 0xFFu64) as U8)
+			}
+			j += 1
+		}
+		match ParseInputEvents(buf.AsSlice()) {
+			.Ok(evts) => {
+				totalEvents += evts.Len()
+			}
+			.Err(e) => t.Fail("fuzz case " + caseIdx.ToString() + " failed: " + e.ToString())
+		}
+		caseIdx += 1
+	}
+	t.Assert(totalEvents >= 0)
+}

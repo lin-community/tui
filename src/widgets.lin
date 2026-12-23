@@ -1,0 +1,496 @@
+//! Built-in terminal widgets: `Block`, `Paragraph`, `ListWidget`, `TextInput`, `Gauge`, `Tabs`.
+
+/// Border glyph style for `Block`.
+pub enum BorderStyle {
+	None
+	Plain
+	Rounded
+	Double
+}
+
+/// Container border with optional sanitized title.
+pub struct Block {
+	pub title: String = ""
+	pub borderStyle: BorderStyle = .Rounded
+	pub style: CellStyle = CellStyle{}
+	pub borderCellStyle: CellStyle = CellStyle{ fg: COLOR_MUTED }
+	pub titleStyle: CellStyle = CellStyle{ fg: COLOR_PRIMARY; bold: true }
+}
+
+def Block {
+	/// Returns a default rounded border styled with the Lin Cyan Editorial theme.
+	pub fun Default() -> Block {
+		Block{}
+	}
+
+	/// Returns the drawable interior rectangle inside this block's border.
+	@NoGC
+	pub fun Inner(self, area: Rect) -> Rect {
+		match self.borderStyle {
+			.None => area
+			_ => area.Inner(1)
+		}
+	}
+
+	/// Renders the block border and sanitized title onto `buf`.
+	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
+		if area.IsEmpty() { return }
+		match self.borderStyle {
+			.None => {
+				if self.title.Len() > 0 {
+					buf.WriteText(area.x, area.y, self.title, self.titleStyle, area.width)
+				}
+			}
+			_ => {
+				let tl: String = match self.borderStyle {
+					.Rounded => "╭"
+					.Double => "╔"
+					_ => "┌"
+				}
+				let tr: String = match self.borderStyle {
+					.Rounded => "╮"
+					.Double => "╗"
+					_ => "┐"
+				}
+				let bl: String = match self.borderStyle {
+					.Rounded => "╰"
+					.Double => "╚"
+					_ => "└"
+				}
+				let br: String = match self.borderStyle {
+					.Rounded => "╯"
+					.Double => "╝"
+					_ => "┘"
+				}
+				let hz: String = match self.borderStyle {
+					.Double => "═"
+					_ => "─"
+				}
+				let vt: String = match self.borderStyle {
+					.Double => "║"
+					_ => "│"
+				}
+				let x0 = area.x
+				let y0 = area.y
+				let x1 = area.Right() - 1
+				let y1 = area.Bottom() - 1
+				let bs = self.borderCellStyle
+				buf.SetCell(x0, y0, Cell{ ch: tl; style: bs })
+				buf.SetCell(x1, y0, Cell{ ch: tr; style: bs })
+				buf.SetCell(x0, y1, Cell{ ch: bl; style: bs })
+				buf.SetCell(x1, y1, Cell{ ch: br; style: bs })
+				var x = x0 + 1
+				for x < x1 {
+					buf.SetCell(x, y0, Cell{ ch: hz; style: bs })
+					buf.SetCell(x, y1, Cell{ ch: hz; style: bs })
+					x += 1
+				}
+				var y = y0 + 1
+				for y < y1 {
+					buf.SetCell(x0, y, Cell{ ch: vt; style: bs })
+					buf.SetCell(x1, y, Cell{ ch: vt; style: bs })
+					y += 1
+				}
+				if self.title.Len() > 0 && area.width > 4 {
+					let maxTitle = area.width - 4
+					let label = TruncateToWidth(self.title, maxTitle)
+					buf.WriteText(x0 + 2, y0, label, self.titleStyle, maxTitle)
+				}
+			}
+		}
+	}
+}
+
+/// Multi-line text widget supporting optional wrapping, truncation, and border block.
+pub struct Paragraph {
+	pub text: String
+	pub style: CellStyle = CellStyle{}
+	pub wrap: Bool = true
+	pub block: ?Block = .None
+}
+
+def Paragraph {
+	/// Renders the paragraph text inside `area`, respecting optional wrapping and control-char escaping.
+	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
+		if area.IsEmpty() { return }
+		let inner: Rect = match self.block {
+			.Some(b) => {
+				b.Render(buf, area)
+				b.Inner(area)
+			}
+			.None => area
+		}
+		if inner.IsEmpty() { return }
+		let lines: List[String] = if self.wrap { WrapTextToWidth(self.text, inner.width) } else { WrapTextToWidth(self.text, 1000000) }
+		var row: I64 = 0
+		for row < inner.height && row < lines.Len() {
+			buf.WriteText(inner.x, inner.y + row, lines[row], self.style, inner.width)
+			row += 1
+		}
+	}
+}
+
+/// Scrollable list widget with selection highlight and viewport tracking.
+pub struct ListWidget {
+	pub items: List[String]
+	pub selected: ?I64 = .None
+	pub offset: I64 = 0
+	pub style: CellStyle = CellStyle{}
+	pub highlightStyle: CellStyle = CellStyle{ fg: .Rgb(255u8, 255u8, 255u8); bg: COLOR_PRIMARY; bold: true }
+	pub highlightSymbol: String = "> "
+	pub block: ?Block = .None
+}
+
+def ListWidget {
+	/// Renders visible list items inside `area`, auto-scrolling so `selected` stays in view.
+	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
+		if area.IsEmpty() { return }
+		let inner: Rect = match self.block {
+			.Some(b) => {
+				b.Render(buf, area)
+				b.Inner(area)
+			}
+			.None => area
+		}
+		if inner.IsEmpty() { return }
+		let count = self.items.Len()
+		var start = if self.offset < 0 { 0 } else { self.offset }
+		if let .Some(sel) = self.selected {
+			if sel >= 0 && sel < count {
+				if sel < start {
+					start = sel
+				} else if sel >= start + inner.height {
+					start = sel - inner.height + 1
+				}
+			}
+		}
+		let sym = SanitizeText(self.highlightSymbol)
+		let symW = DisplayWidth(sym)
+		var row: I64 = 0
+		for row < inner.height && start + row < count {
+			let idx = start + row
+			let isSel = match self.selected {
+				.Some(s) => s == idx
+				.None => false
+			}
+			let rowStyle = if isSel { self.highlightStyle } else { self.style }
+			buf.FillRect(Rect{
+				x: inner.x
+				y: inner.y + row
+				width: inner.width
+				height: 1
+			}, Cell{ ch: " "; style: rowStyle })
+			if isSel && symW > 0 {
+				buf.WriteText(inner.x, inner.y + row, sym, rowStyle, inner.width)
+			}
+			let textX = inner.x + symW
+			let textW = inner.width - symW
+			if textW > 0 {
+				buf.WriteText(textX, inner.y + row, self.items[idx], rowStyle, textW)
+			}
+			row += 1
+		}
+	}
+}
+
+/// Single-line text input widget with character-indexed cursor movement and editing helpers.
+pub struct TextInput {
+	pub value: String = ""
+	pub cursor: I64 = 0
+	pub placeholder: String = ""
+	pub style: CellStyle = CellStyle{}
+	pub cursorStyle: CellStyle = CellStyle{ reverse: true }
+	pub placeholderStyle: CellStyle = CellStyle{ fg: COLOR_MUTED; dim: true }
+	pub block: ?Block = .None
+}
+
+def TextInput {
+	/// Inserts `ch` (sanitized) at the current cursor position and returns the updated `TextInput`.
+	pub fun InsertChar(self, ch: String) -> TextInput {
+		let clean = SanitizeText(ch)
+		if clean.Len() == 0 { return self }
+		let total = CharCount(self.value)
+		let cur = if self.cursor < 0 {
+			0
+		} else if self.cursor > total {
+			total
+		} else {
+			self.cursor
+		}
+		let bytePos = CharIndexToByteOffset(self.value, cur)
+		let bytes = self.value.Bytes()
+		let sb = StringBuilder.WithCapacity(bytes.Len() + clean.Len())
+		if bytePos > 0 {
+			sb.AppendSlice(bytes[0..bytePos])
+		}
+		sb.Append(clean)
+		if bytePos < bytes.Len() {
+			sb.AppendSlice(bytes[bytePos..bytes.Len()])
+		}
+		TextInput{
+			value: sb.Build()
+			cursor: cur + CharCount(clean)
+			placeholder: self.placeholder
+			style: self.style
+			cursorStyle: self.cursorStyle
+			placeholderStyle: self.placeholderStyle
+			block: self.block
+		}
+	}
+
+	/// Deletes the character immediately before the cursor.
+	pub fun Backspace(self) -> TextInput {
+		let total = CharCount(self.value)
+		let cur = if self.cursor < 0 {
+			0
+		} else if self.cursor > total {
+			total
+		} else {
+			self.cursor
+		}
+		if cur <= 0 { return self }
+		let startB = CharIndexToByteOffset(self.value, cur - 1)
+		let endB = CharIndexToByteOffset(self.value, cur)
+		let bytes = self.value.Bytes()
+		let sb = StringBuilder.WithCapacity(bytes.Len())
+		if startB > 0 {
+			sb.AppendSlice(bytes[0..startB])
+		}
+		if endB < bytes.Len() {
+			sb.AppendSlice(bytes[endB..bytes.Len()])
+		}
+		TextInput{
+			value: sb.Build()
+			cursor: cur - 1
+			placeholder: self.placeholder
+			style: self.style
+			cursorStyle: self.cursorStyle
+			placeholderStyle: self.placeholderStyle
+			block: self.block
+		}
+	}
+
+	/// Deletes the character at the cursor.
+	pub fun Delete(self) -> TextInput {
+		let total = CharCount(self.value)
+		let cur = if self.cursor < 0 {
+			0
+		} else if self.cursor > total {
+			total
+		} else {
+			self.cursor
+		}
+		if cur >= total { return self }
+		let startB = CharIndexToByteOffset(self.value, cur)
+		let endB = CharIndexToByteOffset(self.value, cur + 1)
+		let bytes = self.value.Bytes()
+		let sb = StringBuilder.WithCapacity(bytes.Len())
+		if startB > 0 {
+			sb.AppendSlice(bytes[0..startB])
+		}
+		if endB < bytes.Len() {
+			sb.AppendSlice(bytes[endB..bytes.Len()])
+		}
+		TextInput{
+			value: sb.Build()
+			cursor: cur
+			placeholder: self.placeholder
+			style: self.style
+			cursorStyle: self.cursorStyle
+			placeholderStyle: self.placeholderStyle
+			block: self.block
+		}
+	}
+
+	/// Moves the cursor one character left.
+	pub fun MoveLeft(self) -> TextInput {
+		let next = if self.cursor > 0 { self.cursor - 1 } else { 0 }
+		TextInput{
+			value: self.value
+			cursor: next
+			placeholder: self.placeholder
+			style: self.style
+			cursorStyle: self.cursorStyle
+			placeholderStyle: self.placeholderStyle
+			block: self.block
+		}
+	}
+
+	/// Moves the cursor one character right.
+	pub fun MoveRight(self) -> TextInput {
+		let total = CharCount(self.value)
+		let next = if self.cursor < total { self.cursor + 1 } else { total }
+		TextInput{
+			value: self.value
+			cursor: next
+			placeholder: self.placeholder
+			style: self.style
+			cursorStyle: self.cursorStyle
+			placeholderStyle: self.placeholderStyle
+			block: self.block
+		}
+	}
+
+	/// Moves the cursor to the start of input.
+	pub fun MoveHome(self) -> TextInput {
+		TextInput{
+			value: self.value
+			cursor: 0
+			placeholder: self.placeholder
+			style: self.style
+			cursorStyle: self.cursorStyle
+			placeholderStyle: self.placeholderStyle
+			block: self.block
+		}
+	}
+
+	/// Moves the cursor to the end of input.
+	pub fun MoveEnd(self) -> TextInput {
+		TextInput{
+			value: self.value
+			cursor: CharCount(self.value)
+			placeholder: self.placeholder
+			style: self.style
+			cursorStyle: self.cursorStyle
+			placeholderStyle: self.placeholderStyle
+			block: self.block
+		}
+	}
+
+	/// Renders the text input field with cursor highlight inside `area`.
+	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
+		if area.IsEmpty() { return }
+		let inner: Rect = match self.block {
+			.Some(b) => {
+				b.Render(buf, area)
+				b.Inner(area)
+			}
+			.None => area
+		}
+		if inner.IsEmpty() { return }
+		buf.FillRect(Rect{
+			x: inner.x
+			y: inner.y
+			width: inner.width
+			height: 1
+		}, Cell{ ch: " "; style: self.style })
+		if self.value.Len() == 0 && self.placeholder.Len() > 0 {
+			buf.WriteText(inner.x, inner.y, self.placeholder, self.placeholderStyle, inner.width)
+			buf.SetCell(inner.x, inner.y, Cell{ ch: " "; style: self.cursorStyle })
+			return
+		}
+		let clean = SanitizeText(self.value)
+		buf.WriteText(inner.x, inner.y, clean, self.style, inner.width)
+		let cur = if self.cursor < 0 { 0 } else { self.cursor }
+		let prefixBytes = CharIndexToByteOffset(clean, cur)
+		let prefix = String.FromBytes(clean.Bytes()[0..prefixBytes])
+		let col = DisplayWidth(prefix)
+		if col < inner.width {
+			let curCell = match buf.GetCell(inner.x + col, inner.y) {
+				.Some(c) => c.ch
+				.None => " "
+			}
+			let ch = if curCell.Len() == 0 { " " } else { curCell }
+			buf.SetCell(inner.x + col, inner.y, Cell{ ch: ch; style: self.cursorStyle })
+		}
+	}
+}
+
+/// Progress bar widget rendered with Lin Cyan Editorial colors by default.
+pub struct Gauge {
+	pub ratio: F64 = 0.0
+	pub label: String = ""
+	pub filledStyle: CellStyle = CellStyle{ fg: .Rgb(255u8, 255u8, 255u8); bg: COLOR_PRIMARY; bold: true }
+	pub emptyStyle: CellStyle = CellStyle{ fg: COLOR_MUTED; bg: .Rgb(30u8, 41u8, 59u8) }
+	pub block: ?Block = .None
+}
+
+def Gauge {
+	/// Renders the progress bar and centered label inside `area`.
+	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
+		if area.IsEmpty() { return }
+		let inner: Rect = match self.block {
+			.Some(b) => {
+				b.Render(buf, area)
+				b.Inner(area)
+			}
+			.None => area
+		}
+		if inner.IsEmpty() { return }
+		let r = if self.ratio < 0.0 {
+			0.0
+		} else if self.ratio > 1.0 {
+			1.0
+		} else {
+			self.ratio
+		}
+		let filledW = (r * inner.width as F64) as I64
+		let midY = inner.y + inner.height / 2
+		var y = inner.y
+		for y < inner.Bottom() {
+			var x: I64 = 0
+			for x < inner.width {
+				let st = if x < filledW { self.filledStyle } else { self.emptyStyle }
+				let glyph = if x < filledW { "█" } else { " " }
+				buf.SetCell(inner.x + x, y, Cell{ ch: glyph; style: st })
+				x += 1
+			}
+			y += 1
+		}
+		let lbl: String = if self.label.Len() > 0 { SanitizeText(self.label) } else { ((r * 100.0) as I64).ToString() + "%" }
+		let lblW = DisplayWidth(lbl)
+		let startX = inner.x + (if inner.width > lblW { (inner.width - lblW) / 2 } else { 0 })
+		let lblStyle = CellStyle{
+			fg: .Rgb(255u8, 255u8, 255u8)
+			bg: if startX - inner.x < filledW { self.filledStyle.bg } else { self.emptyStyle.bg }
+			bold: true
+		}
+		buf.WriteText(startX, midY, lbl, lblStyle, inner.width)
+	}
+}
+
+/// Horizontal tab bar widget highlighting the selected tab.
+pub struct Tabs {
+	pub titles: List[String]
+	pub selected: I64 = 0
+	pub divider: String = " │ "
+	pub style: CellStyle = CellStyle{ fg: COLOR_MUTED }
+	pub highlightStyle: CellStyle = CellStyle{ fg: COLOR_ACCENT; bold: true; underline: true }
+	pub block: ?Block = .None
+}
+
+def Tabs {
+	/// Renders the tab bar inside `area`.
+	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
+		if area.IsEmpty() { return }
+		let inner: Rect = match self.block {
+			.Some(b) => {
+				b.Render(buf, area)
+				b.Inner(area)
+			}
+			.None => area
+		}
+		if inner.IsEmpty() { return }
+		let div = SanitizeText(self.divider)
+		let divW = DisplayWidth(div)
+		var x = inner.x
+		let limit = inner.Right()
+		var i: I64 = 0
+		for i < self.titles.Len() && x < limit {
+			if i > 0 {
+				let rem = limit - x
+				if rem <= 0 { break }
+				buf.WriteText(x, inner.y, div, self.style, rem)
+				x += divW
+				if x >= limit { break }
+			}
+			let title = SanitizeText(self.titles[i])
+			let tw = DisplayWidth(title)
+			let rem = limit - x
+			let st = if i == self.selected { self.highlightStyle } else { self.style }
+			buf.WriteText(x, inner.y, title, st, rem)
+			x += tw
+			i += 1
+		}
+	}
+}

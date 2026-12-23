@@ -1,0 +1,8 @@
+[package]
+name = "tui"
+version = "0.1.0"
+lin = ">=0.20.0"
+entry = "src"
+description = "Zero-dependency pure-Lin fullscreen terminal UI framework with double-buffered ANSI diff rendering, Sans-IO VT100/CSI/SGR-mouse input decoding, Elm-style state flow, and built-in widgets."
+description_zh = "零依赖纯 Lin 全屏终端 UI 框架，提供双缓冲 ANSI 差分渲染、Sans-IO VT100/CSI/SGR 鼠标解码、Elm 单向数据流与开箱即用组件库。"
+license = "Apache-2.0"

@@ -1,0 +1,423 @@
+//! Double-buffered 2D `ScreenBuffer` with `@NoGC` ANSI delta formatting helpers.
+
+struct ScreenBufferState {
+	width: I64
+	height: I64
+	cells: List[Cell]
+}
+
+/// A 2D grid of terminal `Cell` values backed by a flat row-major buffer.
+pub struct ScreenBuffer {
+	state: ^ScreenBufferState
+}
+
+/// Writes base-10 digits of non-negative `val` into `dst` starting at `pos`, returning new `pos`.
+@NoGC
+fun WriteDecU8(val: I64, var dst: Array[U8, 64], pos: I64) -> I64 {
+	var n = val
+	if n <= 0 {
+		dst[pos] = b'0'
+		return pos + 1
+	}
+	var tmp = Array[U8, 20].Zero()
+	var len: I64 = 0
+	for n > 0 && len < 20 {
+		tmp[len] = (b'0' as I64 + n % 10) as U8
+		n = n / 10
+		len += 1
+	}
+	var p = pos
+	var i = len - 1
+	for i >= 0 && p < 64 {
+		dst[p] = tmp[i]
+		p += 1
+		i -= 1
+	}
+	p
+}
+
+/// Writes CSI cursor-position sequence `\x1b[<row>;<col>H` (1-based) into `dst`.
+@NoGC
+fun FormatCursorMove(row1: I64, col1: I64, var dst: Array[U8, 64]) -> I64 {
+	dst[0] = 0x1Bu8
+	dst[1] = b'['
+	var p = WriteDecU8(row1, var dst, 2)
+	dst[p] = b';'
+	p = WriteDecU8(col1, var dst, p + 1)
+	dst[p] = b'H'
+	p + 1
+}
+
+/// Writes a single ANSI color SGR parameter (without trailing `;` or `m`) into `dst`.
+@NoGC
+fun WriteColorSgr(color: Color, isBg: Bool, var dst: Array[U8, 64], pos: I64) -> I64 {
+	var p = pos
+	match color {
+		.Default => {
+			dst[p] = if isBg { b'4' } else { b'3' }
+			dst[p + 1] = b'9'
+			p + 2
+		}
+		.Ansi16(code) => {
+			let c = code as I64
+			let sgr = if isBg {
+				if c < 8 {
+					40 + c
+				} else {
+					100 + (c - 8)
+				}
+			} else {
+				if c < 8 {
+					30 + c
+				} else {
+					90 + (c - 8)
+				}
+			}
+			WriteDecU8(sgr, var dst, p)
+		}
+		.Index256(idx) => {
+			dst[p] = if isBg { b'4' } else { b'3' }
+			dst[p + 1] = b'8'
+			dst[p + 2] = b';'
+			dst[p + 3] = b'5'
+			dst[p + 4] = b';'
+			WriteDecU8(idx as I64, var dst, p + 5)
+		}
+		.Rgb(r, g, b) => {
+			dst[p] = if isBg { b'4' } else { b'3' }
+			dst[p + 1] = b'8'
+			dst[p + 2] = b';'
+			dst[p + 3] = b'2'
+			dst[p + 4] = b';'
+			p = WriteDecU8(r as I64, var dst, p + 5)
+			dst[p] = b';'
+			p = WriteDecU8(g as I64, var dst, p + 1)
+			dst[p] = b';'
+			WriteDecU8(b as I64, var dst, p + 1)
+		}
+	}
+}
+
+/// Returns `true` when transitioning from `cur` to `next` requires disabling an active attribute.
+@NoGC
+fun StyleNeedsReset(cur: CellStyle, next: CellStyle) -> Bool {
+	if cur.bold && !next.bold { return true }
+	if cur.dim && !next.dim { return true }
+	if cur.italic && !next.italic { return true }
+	if cur.underline && !next.underline { return true }
+	if cur.reverse && !next.reverse { return true }
+	false
+}
+
+/// Encodes minimal SGR transition from `cur` to `next` into `dst`, returning byte count.
+@NoGC
+fun FormatStyleTransition(cur: CellStyle, next: CellStyle, var dst: Array[U8, 64]) -> I64 {
+	if next.IsDefault() {
+		dst[0] = 0x1Bu8
+		dst[1] = b'['
+		dst[2] = b'0'
+		dst[3] = b'm'
+		return 4
+	}
+	var base = cur
+	var needReset = StyleNeedsReset(cur, next)
+	dst[0] = 0x1Bu8
+	dst[1] = b'['
+	var p: I64 = 2
+	var wrote = false
+	if needReset {
+		dst[p] = b'0'
+		p += 1
+		wrote = true
+		base = CellStyle{}
+	}
+	if next.bold && !base.bold {
+		if wrote {
+			dst[p] = b';'
+			p += 1
+		}
+		dst[p] = b'1'
+		p += 1
+		wrote = true
+	}
+	if next.dim && !base.dim {
+		if wrote {
+			dst[p] = b';'
+			p += 1
+		}
+		dst[p] = b'2'
+		p += 1
+		wrote = true
+	}
+	if next.italic && !base.italic {
+		if wrote {
+			dst[p] = b';'
+			p += 1
+		}
+		dst[p] = b'3'
+		p += 1
+		wrote = true
+	}
+	if next.underline && !base.underline {
+		if wrote {
+			dst[p] = b';'
+			p += 1
+		}
+		dst[p] = b'4'
+		p += 1
+		wrote = true
+	}
+	if next.reverse && !base.reverse {
+		if wrote {
+			dst[p] = b';'
+			p += 1
+		}
+		dst[p] = b'7'
+		p += 1
+		wrote = true
+	}
+	if !ColorEq(next.fg, base.fg) {
+		if wrote {
+			dst[p] = b';'
+			p += 1
+		}
+		p = WriteColorSgr(next.fg, false, var dst, p)
+		wrote = true
+	}
+	if !ColorEq(next.bg, base.bg) {
+		if wrote {
+			dst[p] = b';'
+			p += 1
+		}
+		p = WriteColorSgr(next.bg, true, var dst, p)
+		wrote = true
+	}
+	if !wrote { return 0 }
+	dst[p] = b'm'
+	p + 1
+}
+
+/// Checks whether two cells are visually identical in the chosen color mode.
+fun CellsEqualForDiff(a: Cell, b: Cell, noColor: Bool) -> Bool {
+	if a.ch != b.ch { return false }
+	if noColor { return true }
+	StyleEq(a.style, b.style)
+}
+
+def ScreenBuffer {
+	/// Allocates a blank `ScreenBuffer` validated against default `TuiLimits`.
+	pub fun New(width: I64, height: I64) -> ScreenBuffer ! TuiError {
+		ScreenBuffer.NewWithLimits(width, height, TuiLimits.Default())
+	}
+
+	/// Allocates a blank `ScreenBuffer` after validating dimensions against `limits`.
+	pub fun NewWithLimits(width: I64, height: I64, limits: TuiLimits) -> ScreenBuffer ! TuiError {
+		let total = match ValidateDimensions(width, height, limits) {
+			.Ok(n) => n
+			.Err(e) => return .Err(e)
+		}
+		let cells = List[Cell].WithCapacity(total)
+		let blank = Cell.Empty()
+		var i: I64 = 0
+		for i < total {
+			cells.Push(blank)
+			i += 1
+		}
+		let st = box ScreenBufferState{ width: width; height: height; cells: cells }
+		.Ok(ScreenBuffer{ state: st })
+	}
+
+	/// Buffer width in terminal columns.
+	@NoGC
+	pub fun Width(self) -> I64 {
+		let st = self.state
+		(*st).width
+	}
+
+	/// Buffer height in terminal rows.
+	@NoGC
+	pub fun Height(self) -> I64 {
+		let st = self.state
+		(*st).height
+	}
+
+	/// Resets every cell to a default blank space.
+	pub fun Clear(self) {
+		let st = self.state
+		let n = (*st).cells.Len()
+		let blank = Cell.Empty()
+		var i: I64 = 0
+		for i < n {
+			(*st).cells.Set(i, blank)
+			i += 1
+		}
+	}
+
+	/// Writes a sanitized cell at `(x, y)`, ignoring out-of-bounds coordinates.
+	pub fun SetCell(self, x: I64, y: I64, cell: Cell) {
+		let st = self.state
+		let w = (*st).width
+		let h = (*st).height
+		if x < 0 || y < 0 || x >= w || y >= h { return }
+		let safe = Cell{ ch: SanitizeCellChar(cell.ch); style: cell.style }
+		(*st).cells.Set(y * w + x, safe)
+	}
+
+	/// Reads the cell at `(x, y)`, or `.None` when out of bounds.
+	pub fun GetCell(self, x: I64, y: I64) -> ?Cell {
+		let st = self.state
+		let w = (*st).width
+		let h = (*st).height
+		if x < 0 || y < 0 || x >= w || y >= h { return .None }
+		.Some((*st).cells[y * w + x])
+	}
+
+	/// Fills every cell inside `area` (clipped to buffer bounds) with `cell`.
+	pub fun FillRect(self, area: Rect, cell: Cell) {
+		let st = self.state
+		let w = (*st).width
+		let h = (*st).height
+		let x0 = if area.x < 0 { 0 } else { area.x }
+		let y0 = if area.y < 0 { 0 } else { area.y }
+		let x1 = if area.Right() > w { w } else { area.Right() }
+		let y1 = if area.Bottom() > h { h } else { area.Bottom() }
+		let safe = Cell{ ch: SanitizeCellChar(cell.ch); style: cell.style }
+		var y = y0
+		for y < y1 {
+			let rowBase = y * w
+			var x = x0
+			for x < x1 {
+				(*st).cells.Set(rowBase + x, safe)
+				x += 1
+			}
+			y += 1
+		}
+	}
+
+	/// Writes sanitized UTF-8 text at `(x, y)` up to `maxWidth` terminal columns.
+	///
+	/// Wide CJK characters occupy two cells (`ch` followed by a `""` continuation cell).
+	/// Control characters are escaped (`ESC` -> `^[`) or replaced so text cannot hijack the terminal.
+	pub fun WriteText(self, x: I64, y: I64, text: String, style: CellStyle, maxWidth: I64) {
+		let st = self.state
+		let w = (*st).width
+		let h = (*st).height
+		if y < 0 || y >= h || maxWidth <= 0 || x >= w { return }
+		let clean = SanitizeText(text)
+		let bytes = clean.Bytes()
+		let n = bytes.Len()
+		var i: I64 = 0
+		var col: I64 = 0
+		let rowBase = y * w
+		for i < n && col < maxWidth {
+			let cx = x + col
+			if cx >= w { break }
+			let step = DecodeUtf8At(bytes, i)
+			if step.len <= 0 { break }
+			let cw = if step.valid { CharDisplayWidth(step.code) } else { 1 }
+			if cw == 0 {
+				i += step.len
+			} else if cw == 2 {
+				if col + 2 > maxWidth || cx + 1 >= w { break }
+				if cx >= 0 {
+					let s = String.FromBytes(bytes[i..i + step.len])
+					(*st).cells.Set(rowBase + cx, Cell{ ch: s; style: style })
+					(*st).cells.Set(rowBase + cx + 1, Cell{ ch: ""; style: style })
+				}
+				col += 2
+				i += step.len
+			} else {
+				if cx >= 0 {
+					let s = if step.valid { String.FromBytes(bytes[i..i + step.len]) } else { "?" }
+					(*st).cells.Set(rowBase + cx, Cell{ ch: s; style: style })
+				}
+				col += 1
+				i += step.len
+			}
+		}
+	}
+
+	/// Renders minimal ANSI escape sequences needed to update a terminal from `prev` to `self`.
+	pub fun DiffAnsi(self, prev: ScreenBuffer, noColor: Bool) -> String {
+		var sb = StringBuilder.New()
+		self.DiffAnsiInto(prev, noColor, var sb)
+		sb.Build()
+	}
+
+	/// Appends minimal ANSI escape sequences from `prev` to `self` into caller-owned `out`.
+	pub fun DiffAnsiInto(self, prev: ScreenBuffer, noColor: Bool, var out: StringBuilder) {
+		let curSt = self.state
+		let prevSt = prev.state
+		let w = (*curSt).width
+		let h = (*curSt).height
+		let prevW = (*prevSt).width
+		let prevH = (*prevSt).height
+		let sameDims = w == prevW && h == prevH
+		var curX: I64 = -1
+		var curY: I64 = -1
+		var curStyle = CellStyle{}
+		var dirtyStyle = false
+		var cmdBuf = Array[U8, 64].Zero()
+
+		var y: I64 = 0
+		for y < h {
+			let rowBase = y * w
+			var x: I64 = 0
+			for x < w {
+				let cell = (*curSt).cells[rowBase + x]
+				var changed = true
+				if sameDims {
+					let old = (*prevSt).cells[rowBase + x]
+					if CellsEqualForDiff(cell, old, noColor) {
+						changed = false
+					}
+				}
+				if changed && cell.ch.Len() > 0 {
+					if x != curX || y != curY {
+						let n = FormatCursorMove(y + 1, x + 1, var cmdBuf)
+						out.AppendSlice(cmdBuf.AsSlice()[0..n])
+						curX = x
+						curY = y
+					}
+					if !noColor && !StyleEq(curStyle, cell.style) {
+						let n = FormatStyleTransition(curStyle, cell.style, var cmdBuf)
+						if n > 0 {
+							out.AppendSlice(cmdBuf.AsSlice()[0..n])
+						}
+						curStyle = cell.style
+						dirtyStyle = !curStyle.IsDefault()
+					}
+					let safe = SanitizeCellChar(cell.ch)
+					if safe.Len() == 0 {
+						out.AppendByte(b' ')
+						curX += 1
+					} else {
+						out.Append(safe)
+						let step = DecodeUtf8At(safe.Bytes(), 0)
+						let cw = if step.valid { CharDisplayWidth(step.code) } else { 1 }
+						curX += if cw > 0 { cw } else { 1 }
+					}
+				}
+				x += 1
+			}
+			y += 1
+		}
+		if !noColor && dirtyStyle {
+			out.Append("\x1B[0m")
+		}
+	}
+
+	/// Creates a deep copy of this buffer's cell grid.
+	pub fun Clone(self) -> ScreenBuffer {
+		let st = self.state
+		let n = (*st).cells.Len()
+		let copy = List[Cell].WithCapacity(n)
+		var i: I64 = 0
+		for i < n {
+			copy.Push((*st).cells[i])
+			i += 1
+		}
+		let newSt = box ScreenBufferState{ width: (*st).width; height: (*st).height; cells: copy }
+		ScreenBuffer{ state: newSt }
+	}
+}

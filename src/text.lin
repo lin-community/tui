@@ -1,0 +1,312 @@
+//! UTF-8 decoding, CJK display width calculation, text wrapping, and control-character sanitization.
+
+/// Result of decoding one UTF-8 sequence starting at a byte offset.
+struct Utf8Step {
+	code: U32
+	len: I64
+	valid: Bool
+}
+
+/// Decodes one UTF-8 code point starting at `idx` in `bytes`.
+@NoGC
+fun DecodeUtf8At(bytes: Slice[U8], idx: I64) -> Utf8Step {
+	let n = bytes.Len()
+	if idx >= n { return Utf8Step{ code: 0u32; len: 0; valid: false } }
+	let b0 = bytes[idx]
+	if b0 < 0x80u8 { return Utf8Step{ code: b0 as U32; len: 1; valid: true } }
+	if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
+		if idx + 1 >= n { return Utf8Step{ code: 0xFFFDu32; len: 1; valid: false } }
+		let b1 = bytes[idx + 1]
+		if b1 < 0x80u8 || b1 > 0xBFu8 {
+			return Utf8Step{ code: 0xFFFDu32; len: 1; valid: false }
+		}
+		let cp = (b0 & 0x1Fu8) as U32 << 6u32 | (b1 & 0x3Fu8) as U32
+		return Utf8Step{ code: cp; len: 2; valid: true }
+	}
+	if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
+		if idx + 2 >= n { return Utf8Step{ code: 0xFFFDu32; len: 1; valid: false } }
+		let b1 = bytes[idx + 1]
+		let b2 = bytes[idx + 2]
+		if b0 == 0xE0u8 && (b1 < 0xA0u8 || b1 > 0xBFu8) {
+			return Utf8Step{ code: 0xFFFDu32; len: 1; valid: false }
+		}
+		if b0 == 0xEDu8 && (b1 < 0x80u8 || b1 > 0x9Fu8) {
+			return Utf8Step{ code: 0xFFFDu32; len: 1; valid: false }
+		}
+		if b1 < 0x80u8 || b1 > 0xBFu8 || b2 < 0x80u8 || b2 > 0xBFu8 {
+			return Utf8Step{ code: 0xFFFDu32; len: 1; valid: false }
+		}
+		let cp = (b0 & 0x0Fu8) as U32 << 12u32 | (b1 & 0x3Fu8) as U32 << 6u32 | (b2 & 0x3Fu8) as U32
+		return Utf8Step{ code: cp; len: 3; valid: true }
+	}
+	if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
+		if idx + 3 >= n { return Utf8Step{ code: 0xFFFDu32; len: 1; valid: false } }
+		let b1 = bytes[idx + 1]
+		let b2 = bytes[idx + 2]
+		let b3 = bytes[idx + 3]
+		if b0 == 0xF0u8 && (b1 < 0x90u8 || b1 > 0xBFu8) {
+			return Utf8Step{ code: 0xFFFDu32; len: 1; valid: false }
+		}
+		if b0 == 0xF4u8 && (b1 < 0x80u8 || b1 > 0x8Fu8) {
+			return Utf8Step{ code: 0xFFFDu32; len: 1; valid: false }
+		}
+		if b1 < 0x80u8 || b1 > 0xBFu8 || b2 < 0x80u8 || b2 > 0xBFu8 || b3 < 0x80u8 || b3 > 0xBFu8 {
+			return Utf8Step{ code: 0xFFFDu32; len: 1; valid: false }
+		}
+		let cp = (b0 & 0x07u8) as U32 << 18u32 | (b1 & 0x3Fu8) as U32 << 12u32 | (b2 & 0x3Fu8) as U32 << 6u32 | (b3 & 0x3Fu8) as U32
+		return Utf8Step{ code: cp; len: 4; valid: true }
+	}
+	Utf8Step{ code: 0xFFFDu32; len: 1; valid: false }
+}
+
+/// Returns `true` if `code` is an ASCII C0/DEL control character or C1 control character.
+@NoGC
+pub fun IsControlCode(code: U32) -> Bool {
+	code < 0x20u32 || code >= 0x7Fu32 && code <= 0x9Fu32
+}
+
+/// Returns `true` if `code` is a zero-width combining mark or format control character.
+@NoGC
+fun IsCombiningCode(code: U32) -> Bool {
+	if code >= 0x0300u32 && code <= 0x036Fu32 { return true }
+	if code >= 0x1AB0u32 && code <= 0x1AFFu32 { return true }
+	if code >= 0x1DC0u32 && code <= 0x1DFFu32 { return true }
+	if code >= 0x20D0u32 && code <= 0x20FFu32 { return true }
+	if code >= 0xFE20u32 && code <= 0xFE2Fu32 { return true }
+	if code == 0x200Bu32 || code == 0x200Cu32 || code == 0x200Du32 || code == 0xFEFFu32 {
+		return true
+	}
+	false
+}
+
+/// Returns `true` if `code` occupies two terminal columns (East Asian Wide / Fullwidth / common emoji).
+@NoGC
+fun IsWideCode(code: U32) -> Bool {
+	if code < 0x1100u32 { return false }
+	if code <= 0x115Fu32 { return true }
+	if code == 0x2329u32 || code == 0x232Au32 { return true }
+	if code >= 0x2E80u32 && code <= 0x303Eu32 { return true }
+	if code >= 0x3040u32 && code <= 0x3247u32 { return true }
+	if code >= 0x3250u32 && code <= 0x4DBFu32 { return true }
+	if code >= 0x4E00u32 && code <= 0xA4CFu32 { return true }
+	if code >= 0xA960u32 && code <= 0xA97Cu32 { return true }
+	if code >= 0xAC00u32 && code <= 0xD7A3u32 { return true }
+	if code >= 0xF900u32 && code <= 0xFAFFu32 { return true }
+	if code >= 0xFE10u32 && code <= 0xFE19u32 { return true }
+	if code >= 0xFE30u32 && code <= 0xFE6Fu32 { return true }
+	if code >= 0xFF01u32 && code <= 0xFF60u32 { return true }
+	if code >= 0xFFE0u32 && code <= 0xFFE6u32 { return true }
+	if code >= 0x1F300u32 && code <= 0x1F64Fu32 { return true }
+	if code >= 0x1F680u32 && code <= 0x1F6FFu32 { return true }
+	if code >= 0x1F900u32 && code <= 0x1F9FFu32 { return true }
+	if code >= 0x20000u32 && code <= 0x3FFFDu32 { return true }
+	false
+}
+
+/// Computes the terminal column width of a Unicode scalar value (`0`, `1`, or `2`).
+@NoGC
+pub fun CharDisplayWidth(code: U32) -> I64 {
+	if IsControlCode(code) || IsCombiningCode(code) { return 0 }
+	if IsWideCode(code) { return 2 }
+	1
+}
+
+/// Returns the total terminal display width of a string (ignoring control characters).
+pub fun DisplayWidth(s: String) -> I64 {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var i: I64 = 0
+	var width: I64 = 0
+	for i < n {
+		let step = DecodeUtf8At(bytes, i)
+		if step.len <= 0 { break }
+		if step.valid {
+			width += CharDisplayWidth(step.code)
+		} else {
+			width += 1
+		}
+		i += step.len
+	}
+	width
+}
+
+/// Escapes or replaces ASCII C0/DEL and C1 control characters to prevent terminal hijack sequences.
+///
+/// Tabs become single spaces; ESC (`0x1B`) becomes `^[`; other control codes are rendered as `?`
+/// or dropped when embedded as raw bytes in ANSI escape payloads.
+pub fun SanitizeText(s: String) -> String {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var hasCtrl = false
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b < 0x20u8 || b == 0x7Fu8 || b == 0xC2u8 && i + 1 < n && bytes[i + 1] >= 0x80u8 && bytes[i + 1] <= 0x9Fu8 {
+			hasCtrl = true
+			break
+		}
+		i += 1
+	}
+	if !hasCtrl { return s }
+	let sb = StringBuilder.WithCapacity(n)
+	i = 0
+	for i < n {
+		let step = DecodeUtf8At(bytes, i)
+		if step.len <= 0 { break }
+		if !step.valid {
+			sb.AppendByte(b'?')
+		} else if step.code == 0x1Bu32 {
+			sb.Append("^[")
+		} else if step.code == 0x09u32 || step.code == 0x0Au32 || step.code == 0x0Du32 {
+			sb.AppendByte(b' ')
+		} else if IsControlCode(step.code) {
+			sb.AppendByte(b'?')
+		} else {
+			sb.AppendSlice(bytes[i..i + step.len])
+		}
+		i += step.len
+	}
+	sb.Build()
+}
+
+/// Sanitizes a single cell payload so it cannot inject raw escape/control sequences into ANSI output.
+pub fun SanitizeCellChar(ch: String) -> String {
+	if ch.Len() == 0 { return "" }
+	let bytes = ch.Bytes()
+	if bytes.Len() == 1 {
+		let b = bytes[0]
+		if b >= 0x20u8 && b <= 0x7Eu8 { return ch }
+		return " "
+	}
+	let step = DecodeUtf8At(bytes, 0)
+	if !step.valid || IsControlCode(step.code) { return " " }
+	if step.len == bytes.Len() { return ch }
+	String.FromBytes(bytes[0..step.len])
+}
+
+/// Truncates `s` (after sanitizing control chars) so its display width is at most `maxWidth`.
+pub fun TruncateToWidth(s: String, maxWidth: I64) -> String {
+	if maxWidth <= 0 { return "" }
+	let clean = SanitizeText(s)
+	let bytes = clean.Bytes()
+	let n = bytes.Len()
+	var i: I64 = 0
+	var used: I64 = 0
+	for i < n {
+		let step = DecodeUtf8At(bytes, i)
+		if step.len <= 0 { break }
+		let w = if step.valid { CharDisplayWidth(step.code) } else { 1 }
+		if used + w > maxWidth { break }
+		used += w
+		i += step.len
+	}
+	if i == n { return clean }
+	String.FromBytes(bytes[0..i])
+}
+
+/// Wraps `text` on newlines (`\n` / `\r\n`) and column width `maxWidth`, sanitizing control characters.
+pub fun WrapTextToWidth(text: String, maxWidth: I64) -> List[String] {
+	let lines: List[String] = []
+	if maxWidth <= 0 { return lines }
+	let bytes = text.Bytes()
+	let n = bytes.Len()
+	var i: I64 = 0
+	let sb = StringBuilder.New()
+	var col: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b == b'\r' {
+			if i + 1 < n && bytes[i + 1] == b'\n' {
+				i += 1
+			}
+			lines.Push(sb.Build())
+			sb.Clear()
+			col = 0
+			i += 1
+		} else if b == b'\n' {
+			lines.Push(sb.Build())
+			sb.Clear()
+			col = 0
+			i += 1
+		} else {
+			let step = DecodeUtf8At(bytes, i)
+			if step.len <= 0 { break }
+			if !step.valid {
+				if col + 1 > maxWidth {
+					lines.Push(sb.Build())
+					sb.Clear()
+					col = 0
+				}
+				sb.AppendByte(b'?')
+				col += 1
+			} else if step.code == 0x1Bu32 {
+				if col + 2 > maxWidth && col > 0 {
+					lines.Push(sb.Build())
+					sb.Clear()
+					col = 0
+				}
+				sb.Append("^[")
+				col += 2
+			} else if step.code == 0x09u32 {
+				if col + 1 > maxWidth {
+					lines.Push(sb.Build())
+					sb.Clear()
+					col = 0
+				}
+				sb.AppendByte(b' ')
+				col += 1
+			} else if IsControlCode(step.code) {
+				if col + 1 > maxWidth {
+					lines.Push(sb.Build())
+					sb.Clear()
+					col = 0
+				}
+				sb.AppendByte(b'?')
+				col += 1
+			} else {
+				let w = CharDisplayWidth(step.code)
+				if w > 0 && col + w > maxWidth && col > 0 {
+					lines.Push(sb.Build())
+					sb.Clear()
+					col = 0
+				}
+				sb.AppendSlice(bytes[i..i + step.len])
+				col += w
+			}
+			i += step.len
+		}
+	}
+	lines.Push(sb.Build())
+	lines
+}
+
+/// Counts UTF-8 characters (code points) in `s`.
+pub fun CharCount(s: String) -> I64 {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var i: I64 = 0
+	var count: I64 = 0
+	for i < n {
+		let step = DecodeUtf8At(bytes, i)
+		if step.len <= 0 { break }
+		count += 1
+		i += step.len
+	}
+	count
+}
+
+/// Converts a character index into a byte offset inside `s`, clamped to `[0, s.Len()]`.
+pub fun CharIndexToByteOffset(s: String, charIdx: I64) -> I64 {
+	if charIdx <= 0 { return 0 }
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var i: I64 = 0
+	var count: I64 = 0
+	for i < n && count < charIdx {
+		let step = DecodeUtf8At(bytes, i)
+		if step.len <= 0 { break }
+		i += step.len
+		count += 1
+	}
+	i
+}

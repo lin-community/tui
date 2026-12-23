@@ -1,0 +1,218 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun RowText(buf: ScreenBuffer, y: I64, x0: I64, x1: I64) -> String {
+	let sb = StringBuilder.New()
+	var x = x0
+	for x < x1 {
+		match buf.GetCell(x, y) {
+			.Some(c) => {
+				if c.ch.Len() > 0 {
+					sb.Append(c.ch)
+				}
+			}
+			.None => {}
+		}
+		x += 1
+	}
+	sb.Build()
+}
+
+@Test
+fun TestBlockParagraphAndControlSanitization(t: ^testing.Test) {
+	let buf = match ScreenBuffer.New(30, 8) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	// Attempt OSC/CSI terminal hijack inside block title and paragraph text.
+	let blk = Block{ title: "Safe\x1B]52;c;ZXZpbA==\x07Title"; borderStyle: .Rounded }
+	let para = Paragraph{
+		text: "Hello\x1B[31mWorld\r\n第二行中文文本换行测试"
+		wrap: true
+		block: .Some(blk)
+	}
+	para.Render(buf, Rect{
+		x: 0
+		y: 0
+		width: 20
+		height: 6
+	})
+
+	// Rounded border glyphs
+	t.Equal(RowText(buf, 0, 0, 1), "╭")
+	t.Equal(RowText(buf, 0, 19, 20), "╮")
+	t.Equal(RowText(buf, 5, 0, 1), "╰")
+	t.Equal(RowText(buf, 5, 19, 20), "╯")
+
+	// Title and paragraph must NOT contain raw ESC byte (0x1B) or BEL (0x07).
+	let prev = match ScreenBuffer.New(30, 8) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let plainAnsi = buf.DiffAnsi(prev, true)
+	t.Assert(StrHas(plainAnsi, "^["))
+	t.Assert(!StrHas(plainAnsi, "\x1B]52"))
+	t.Assert(!StrHas(plainAnsi, "\x1B[31m"))
+	t.Assert(!StrHas(plainAnsi, "\x07"))
+	t.Assert(StrHas(RowText(buf, 2, 1, 19), "第二行中文"))
+}
+
+@Test
+fun TestListTableInputGaugeAndTabsWidgets(t: ^testing.Test) {
+	let buf = match ScreenBuffer.New(60, 20) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+
+	// Tabs
+	let tabs = Tabs{ titles: ["Home", "Logs\x1B[2J", "中文"]; selected: 1 }
+	tabs.Render(buf, Rect{
+		x: 0
+		y: 0
+		width: 40
+		height: 1
+	})
+	let tabLine = RowText(buf, 0, 0, 40)
+	t.Assert(StrHas(tabLine, "Home │ Logs^["))
+	t.Assert(StrHas(tabLine, "中文"))
+
+	// ListWidget with auto-scroll to selected item
+	let list = ListWidget{
+		items: ["Item 0", "Item 1", "Item 2", "Item 3", "Item 4"]
+		selected: .Some(4)
+		offset: 0
+		block: .Some(Block{ title: "List"; borderStyle: .Plain })
+	}
+	list.Render(buf, Rect{
+		x: 0
+		y: 1
+		width: 20
+		height: 5
+	})
+	t.Assert(StrHas(RowText(buf, 4, 1, 19), "> Item 4"))
+
+	// TableWidget with sanitized header/cells, column widths, zebra, and selection
+	let tbl = TableWidget{
+		headers: ["Name", "Status\x1B[31m"]
+		rows: [["alpha", "OK"], ["beta\x07", "WARN"], ["gamma", "中文"]]
+		widths: [1, 1]
+		selected: .Some(2)
+		block: .Some(Block{ title: "Table"; borderStyle: .Double })
+	}
+	tbl.Render(buf, Rect{
+		x: 22
+		y: 1
+		width: 34
+		height: 7
+	})
+	t.Equal(RowText(buf, 1, 22, 23), "╔")
+	t.Assert(StrHas(RowText(buf, 2, 23, 55), "Name"))
+	t.Assert(StrHas(RowText(buf, 2, 23, 55), "Status^["))
+	t.Assert(StrHas(RowText(buf, 5, 23, 55), "gamma"))
+	t.Assert(StrHas(RowText(buf, 5, 23, 55), "中文"))
+
+	// TextInput editing operations + render
+	var input = TextInput{ placeholder: "Search..." }
+	input = input.InsertChar("a")
+	input = input.InsertChar("中")
+	input = input.InsertChar("b")
+	input = input.MoveLeft()
+	input = input.InsertChar("!")
+	t.Equal(input.value, "a中!b")
+	input = input.Backspace()
+	t.Equal(input.value, "a中b")
+	input = input.MoveHome()
+	input = input.Delete()
+	t.Equal(input.value, "中b")
+	input = input.MoveEnd()
+	input = input.InsertChar("\x1B")
+	t.Equal(input.value, "中b^[")
+	input.Render(buf, Rect{
+		x: 0
+		y: 8
+		width: 20
+		height: 1
+	})
+	t.Assert(StrHas(RowText(buf, 8, 0, 20), "中b^["))
+
+	// Gauge clamping & label
+	let g = Gauge{ ratio: 1.5; label: "100% Done" }
+	g.Render(buf, Rect{
+		x: 0
+		y: 10
+		width: 20
+		height: 1
+	})
+	t.Assert(StrHas(RowText(buf, 10, 0, 20), "100% Done"))
+}
+
+@Test
+fun TestStressLargeTableAndDiffLoop(t: ^testing.Test) {
+	let prev = match ScreenBuffer.New(80, 24) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let curr = match ScreenBuffer.New(80, 24) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let rows: List[List[String]] = []
+	var i: I64 = 0
+	for i < 500 {
+		rows.Push(["row-" + i.ToString(), "svc-" + (i % 7).ToString(), "1024ms", "OK"])
+		i += 1
+	}
+	var sb = StringBuilder.New()
+	var frame: I64 = 0
+	var totalBytes: I64 = 0
+	for frame < 100 {
+		curr.Clear()
+		let tbl = TableWidget{
+			headers: ["ID", "Service", "Latency", "State"]
+			rows: rows
+			widths: [1, 1, 1, 1]
+			selected: .Some(frame * 4)
+			offset: frame * 3
+		}
+		tbl.Render(curr, Rect{
+			x: 0
+			y: 0
+			width: 80
+			height: 24
+		})
+		sb.Clear()
+		curr.DiffAnsiInto(prev, false, var sb)
+		totalBytes += sb.Len()
+		frame += 1
+	}
+	t.Assert(totalBytes > 0)
+
+	// Large ANSI input stream (32 KiB)
+	let inputSb = StringBuilder.WithCapacity(32768)
+	var k: I64 = 0
+	for k < 4096 {
+		inputSb.Append("a\x1B[A\x1B[B")
+		k += 1
+	}
+	let raw = inputSb.Build()
+	match ParseInputEvents(raw.Bytes()) {
+		.Ok(evts) => t.Equal(evts.Len(), 4096 * 3)
+		.Err(e) => t.Fail("large parse failed: " + e.ToString())
+	}
+}

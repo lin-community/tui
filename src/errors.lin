@@ -1,0 +1,161 @@
+//! Structured error types, resource limits, and concurrency semaphore helpers.
+
+/// Classification of terminal UI failures.
+pub enum TuiErrorKind {
+	InvalidSize
+	InvalidInput
+	LimitExceeded
+	Io
+	Closed
+	Unsupported
+}
+
+def TuiErrorKind: ToString {
+	/// Returns the canonical lowercase label for this error kind.
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidSize => "invalid size"
+			.InvalidInput => "invalid input"
+			.LimitExceeded => "limit exceeded"
+			.Io => "io"
+			.Closed => "closed"
+			.Unsupported => "unsupported"
+		}
+	}
+}
+
+def TuiErrorKind: Eq {
+	@NoGC
+	pub fun Eq(self, other: TuiErrorKind) -> Bool {
+		match self {
+			.InvalidSize => match other {
+				.InvalidSize => true
+				_ => false
+			}
+			.InvalidInput => match other {
+				.InvalidInput => true
+				_ => false
+			}
+			.LimitExceeded => match other {
+				.LimitExceeded => true
+				_ => false
+			}
+			.Io => match other {
+				.Io => true
+				_ => false
+			}
+			.Closed => match other {
+				.Closed => true
+				_ => false
+			}
+			.Unsupported => match other {
+				.Unsupported => true
+				_ => false
+			}
+		}
+	}
+}
+
+/// Structured error carrying a machine-matchable `kind` and human-readable `message`.
+pub struct TuiError {
+	pub kind: TuiErrorKind
+	pub message: String
+}
+
+def TuiError {
+	/// Creates a new `TuiError`.
+	@NoGC
+	pub fun New(kind: TuiErrorKind, message: String) -> TuiError {
+		TuiError{ kind: kind; message: message }
+	}
+
+	@NoGC
+	pub fun InvalidSize(message: String) -> TuiError {
+		TuiError{ kind: .InvalidSize; message: message }
+	}
+
+	@NoGC
+	pub fun InvalidInput(message: String) -> TuiError {
+		TuiError{ kind: .InvalidInput; message: message }
+	}
+
+	@NoGC
+	pub fun LimitExceeded(message: String) -> TuiError {
+		TuiError{ kind: .LimitExceeded; message: message }
+	}
+
+	@NoGC
+	pub fun Io(message: String) -> TuiError {
+		TuiError{ kind: .Io; message: message }
+	}
+
+	@NoGC
+	pub fun Closed(message: String) -> TuiError {
+		TuiError{ kind: .Closed; message: message }
+	}
+
+	@NoGC
+	pub fun Unsupported(message: String) -> TuiError {
+		TuiError{ kind: .Unsupported; message: message }
+	}
+}
+
+def TuiError: ToString {
+	pub fun ToString(self) -> String {
+		if self.message.Len() == 0 { return self.kind.ToString() }
+		self.kind.ToString() + ": " + self.message
+	}
+}
+
+/// Pre-allocation resource budgets enforced before allocating buffers or decoding input.
+pub struct TuiLimits {
+	pub maxWidth: I64 = 1024
+	pub maxHeight: I64 = 512
+	pub maxInputBytes: I64 = 65536
+	pub maxCells: I64 = 262144
+}
+
+def TuiLimits {
+	/// Returns default resource budgets (`1024x512`, `65536` input bytes, `262144` cells).
+	@NoGC
+	pub fun Default() -> TuiLimits {
+		TuiLimits{}
+	}
+}
+
+/// Validates requested screen dimensions against `limits` without overflowing `I64`.
+fun ValidateDimensions(width: I64, height: I64, limits: TuiLimits) -> I64 ! TuiError {
+	if width <= 0 || height <= 0 {
+		return .Err(TuiError.InvalidSize("screen width and height must be positive"))
+	}
+	if limits.maxWidth <= 0 || limits.maxHeight <= 0 || limits.maxCells <= 0 {
+		return .Err(TuiError.InvalidSize("limit budgets must be positive"))
+	}
+	if width > limits.maxWidth {
+		return .Err(TuiError.LimitExceeded("screen width exceeds maxWidth"))
+	}
+	if height > limits.maxHeight {
+		return .Err(TuiError.LimitExceeded("screen height exceeds maxHeight"))
+	}
+	if width > limits.maxCells / height {
+		return .Err(TuiError.LimitExceeded("screen cell count exceeds maxCells"))
+	}
+	.Ok(width * height)
+}
+
+/// Creates a pre-seeded capacity-1 `Channel[Bool]` binary semaphore.
+fun NewLock() -> Channel[Bool] {
+	let ch = Channel[Bool].New(1)
+	_ = ch.TrySend(true)
+	ch
+}
+
+/// Acquires the binary semaphore.
+fun AcquireLock(ch: Channel[Bool]) {
+	_ = <-ch
+}
+
+/// Releases the binary semaphore.
+fun ReleaseLock(ch: Channel[Bool]) {
+	_ = ch.TrySend(true)
+}

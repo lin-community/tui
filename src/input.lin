@@ -1,0 +1,404 @@
+//! Sans-IO VT100 / CSI / SS3 / OSC / SGR-mouse / bracketed-paste / UTF-8 input decoder.
+
+/// Logical key identifier decoded from terminal byte streams.
+pub enum KeyCode {
+	Char(String)
+	Enter
+	Esc
+	Backspace
+	Tab
+	BackTab
+	Up
+	Down
+	Left
+	Right
+	Home
+	End
+	PageUp
+	PageDown
+	Delete
+	Insert
+	F(I64)
+}
+
+/// Keyboard input event with modifier flags.
+pub struct KeyEvent {
+	pub code: KeyCode
+	pub ctrl: Bool = false
+	pub alt: Bool = false
+	pub shift: Bool = false
+}
+
+/// Mouse action kind decoded from SGR mouse reporting (`CSI < b ; x ; y M/m`).
+pub enum MouseKind {
+	Down
+	Up
+	Drag
+	Move
+	ScrollUp
+	ScrollDown
+}
+
+/// Mouse input event carrying kind, button index, and 0-based terminal cell coordinates.
+pub struct MouseEvent {
+	pub kind: MouseKind
+	pub button: U8
+	pub x: I64
+	pub y: I64
+}
+
+/// Unified terminal input event produced by `ParseInputEvents`.
+pub enum InputEvent {
+	Key(KeyEvent)
+	Mouse(MouseEvent)
+	Resize(I64, I64)
+	Paste(String)
+}
+
+/// Parses an unsigned non-negative integer from ASCII digits inside `bytes[start..end]`.
+@NoGC
+fun ParseCsiInt(bytes: Slice[U8], start: I64, end: I64) -> I64 {
+	if start >= end { return 0 }
+	var acc: I64 = 0
+	var i = start
+	for i < end {
+		let b = bytes[i]
+		if b < b'0' || b > b'9' { break }
+		let d = (b - b'0') as I64
+		if acc < 100000000 {
+			acc = acc * 10 + d
+		}
+		i += 1
+	}
+	acc
+}
+
+/// Applies xterm modifier bitmask (`1` = none, `2` = shift, `3` = alt, `5` = ctrl, etc.).
+@NoGC
+fun MakeKeyWithMod(code: KeyCode, modVal: I64, extraAlt: Bool) -> KeyEvent {
+	let m = if modVal > 0 { modVal - 1 } else { 0 }
+	KeyEvent{
+		code: code
+		shift: m & 1 != 0
+		alt: extraAlt || m & 2 != 0
+		ctrl: m & 4 != 0
+	}
+}
+
+/// Decodes an SGR mouse event from parameter slice `params` (without leading `<`) and final byte (`M`/`m`).
+@NoGC
+fun ParseSgrMouse(bytes: Slice[U8], start: I64, end: I64, finalByte: U8) -> ?MouseEvent {
+	var semi1: I64 = -1
+	var semi2: I64 = -1
+	var i = start
+	for i < end {
+		let b = bytes[i]
+		if b == b';' {
+			if semi1 < 0 {
+				semi1 = i
+			} else if semi2 < 0 {
+				semi2 = i
+			} else {
+				return .None
+			}
+		} else if b < b'0' || b > b'9' {
+			return .None
+		}
+		i += 1
+	}
+	if semi1 <= start || semi2 <= semi1 + 1 || semi2 + 1 >= end { return .None }
+	let cb = ParseCsiInt(bytes, start, semi1)
+	let rawX = ParseCsiInt(bytes, semi1 + 1, semi2)
+	let rawY = ParseCsiInt(bytes, semi2 + 1, end)
+	let x = if rawX > 0 { rawX - 1 } else { 0 }
+	let y = if rawY > 0 { rawY - 1 } else { 0 }
+	let isRelease = finalByte == b'm'
+	let isMotion = cb & 32 != 0
+	let isWheel = cb & 64 != 0
+	let btn = (cb & 3) as U8
+	let kind: MouseKind = if isWheel {
+		if cb & 1 != 0 {
+			.ScrollDown
+		} else {
+			.ScrollUp
+		}
+	} else if isMotion {
+		if btn == 3u8 {
+			.Move
+		} else {
+			.Drag
+		}
+	} else if isRelease {
+		.Up
+	} else {
+		.Down
+	}
+	.Some(MouseEvent{
+		kind: kind
+		button: btn
+		x: x
+		y: y
+	})
+}
+
+/// Parses `CSI <params> ~` key codes (Home/End/Insert/Delete/PgUp/PgDn/F1..F12).
+@NoGC
+fun DecodeTildeKey(codeNum: I64, modVal: I64, extraAlt: Bool) -> ?KeyEvent {
+	let key: ?KeyCode = match codeNum {
+		1 => .Some(.Home)
+		2 => .Some(.Insert)
+		3 => .Some(.Delete)
+		4 => .Some(.End)
+		5 => .Some(.PageUp)
+		6 => .Some(.PageDown)
+		7 => .Some(.Home)
+		8 => .Some(.End)
+		11 => .Some(.F(1))
+		12 => .Some(.F(2))
+		13 => .Some(.F(3))
+		14 => .Some(.F(4))
+		15 => .Some(.F(5))
+		17 => .Some(.F(6))
+		18 => .Some(.F(7))
+		19 => .Some(.F(8))
+		20 => .Some(.F(9))
+		21 => .Some(.F(10))
+		23 => .Some(.F(11))
+		24 => .Some(.F(12))
+		_ => .None
+	}
+	match key {
+		.Some(k) => .Some(MakeKeyWithMod(k, modVal, extraAlt))
+		.None => .None
+	}
+}
+
+/// Splits up to two semicolon-separated numeric CSI parameters (`p1;p2`).
+@NoGC
+fun ParseTwoCsiParams(bytes: Slice[U8], start: I64, end: I64) -> struct(I64, I64) {
+	var semi: I64 = -1
+	var i = start
+	for i < end {
+		if bytes[i] == b';' {
+			semi = i
+			break
+		}
+		i += 1
+	}
+	if semi < 0 { return .(ParseCsiInt(bytes, start, end), 0) }
+	let p1 = ParseCsiInt(bytes, start, semi)
+	let p2 = ParseCsiInt(bytes, semi + 1, end)
+	.(p1, p2)
+}
+
+/// Finds the end of a bracketed paste payload starting at `start`, returning `(payloadEnd, nextIdx)`.
+@NoGC
+fun FindBracketedPasteEnd(bytes: Slice[U8], start: I64) -> struct(I64, I64) {
+	let n = bytes.Len()
+	// End marker: ESC [ 2 0 1 ~ (6 bytes)
+	var i = start
+	for i + 5 < n {
+		if bytes[i] == 0x1Bu8 && bytes[i + 1] == b'[' && bytes[i + 2] == b'2' && bytes[i + 3] == b'0' && bytes[i + 4] == b'1' && bytes[i + 5] == b'~' {
+			return .(i, i + 6)
+		}
+		i += 1
+	}
+	.(n, n)
+}
+
+/// Skips an OSC/DCS/APC string sequence terminated by BEL (`0x07`) or ST (`ESC \`).
+@NoGC
+fun SkipStringSequence(bytes: Slice[U8], start: I64) -> I64 {
+	let n = bytes.Len()
+	var i = start
+	for i < n {
+		let b = bytes[i]
+		if b == 0x07u8 { return i + 1 }
+		if b == 0x1Bu8 && i + 1 < n && bytes[i + 1] == b'\\' { return i + 2 }
+		i += 1
+	}
+	n
+}
+
+/// Decodes a single control byte (`0x00..0x1F` or `0x7F`) into a `KeyEvent`.
+fun DecodeCtrlByte(b: U8, alt: Bool) -> ?KeyEvent {
+	if b == 0x0Du8 || b == 0x0Au8 {
+		return .Some(KeyEvent{ code: .Enter; alt: alt })
+	}
+	if b == 0x09u8 { return .Some(KeyEvent{ code: .Tab; alt: alt }) }
+	if b == 0x7Fu8 || b == 0x08u8 {
+		return .Some(KeyEvent{ code: .Backspace; alt: alt })
+	}
+	if b >= 0x01u8 && b <= 0x1Au8 {
+		let letter: Array[U8, 1] = [b'a' as U8 + (b - 1u8)]
+		let s = String.FromBytes(letter.AsSlice())
+		return .Some(KeyEvent{ code: .Char(s); ctrl: true; alt: alt })
+	}
+	if b == 0x00u8 {
+		return .Some(KeyEvent{ code: .Char(" "); ctrl: true; alt: alt })
+	}
+	.None
+}
+
+/// Decodes a raw VT100/CSI/SS3/SGR-mouse/UTF-8 byte slice using default `TuiLimits`.
+pub fun ParseInputEvents(data: Slice[U8]) -> List[InputEvent] ! TuiError {
+	ParseInputEventsWithLimits(data, TuiLimits.Default())
+}
+
+/// Decodes a raw VT100/CSI/SS3/SGR-mouse/UTF-8 byte slice after enforcing `limits.maxInputBytes`.
+///
+/// Unknown or truncated escape sequences are safely discarded without panicking or looping.
+pub fun ParseInputEventsWithLimits(data: Slice[U8], limits: TuiLimits) -> List[InputEvent] ! TuiError {
+	if limits.maxInputBytes <= 0 {
+		return .Err(TuiError.InvalidSize("maxInputBytes must be positive"))
+	}
+	let n = data.Len()
+	if n > limits.maxInputBytes {
+		return .Err(TuiError.LimitExceeded("input byte length exceeds maxInputBytes"))
+	}
+	let events: List[InputEvent] = []
+	var i: I64 = 0
+	for i < n {
+		let b = data[i]
+		if b == 0x1Bu8 {
+			if i + 1 >= n {
+				events.Push(.Key(KeyEvent{ code: .Esc }))
+				i += 1
+			} else {
+				let next = data[i + 1]
+				if next == b'[' {
+					// CSI sequence: scan parameter/intermediate bytes until final byte 0x40..0x7E.
+					// A nested ESC aborts the malformed CSI sequence so the next sequence parses cleanly.
+					var j = i + 2
+					var abortedByEsc = false
+					for j < n && (data[j] < 0x40u8 || data[j] > 0x7Eu8) {
+						if data[j] == 0x1Bu8 {
+							abortedByEsc = true
+							break
+						}
+						j += 1
+					}
+					if abortedByEsc {
+						i = j
+					} else if j >= n {
+						// Truncated CSI sequence: safely discard remainder.
+						i = n
+					} else {
+						let finalB = data[j]
+						let pStart = i + 2
+						if pStart < j && data[pStart] == b'<' && (finalB == b'M' || finalB == b'm') {
+							if let .Some(me) = ParseSgrMouse(data, pStart + 1, j, finalB) {
+								events.Push(.Mouse(me))
+							}
+							i = j + 1
+						} else if finalB == b'~' {
+							let params = ParseTwoCsiParams(data, pStart, j)
+							if params.0 == 200 {
+								let range = FindBracketedPasteEnd(data, j + 1)
+								let raw = String.FromBytes(data[j + 1..range.0])
+								events.Push(.Paste(raw))
+								i = range.1
+							} else {
+								if let .Some(ke) = DecodeTildeKey(params.0, params.1, false) {
+									events.Push(.Key(ke))
+								}
+								i = j + 1
+							}
+						} else if finalB == b'A' {
+							let params = ParseTwoCsiParams(data, pStart, j)
+							events.Push(.Key(MakeKeyWithMod(.Up, params.1, false)))
+							i = j + 1
+						} else if finalB == b'B' {
+							let params = ParseTwoCsiParams(data, pStart, j)
+							events.Push(.Key(MakeKeyWithMod(.Down, params.1, false)))
+							i = j + 1
+						} else if finalB == b'C' {
+							let params = ParseTwoCsiParams(data, pStart, j)
+							events.Push(.Key(MakeKeyWithMod(.Right, params.1, false)))
+							i = j + 1
+						} else if finalB == b'D' {
+							let params = ParseTwoCsiParams(data, pStart, j)
+							events.Push(.Key(MakeKeyWithMod(.Left, params.1, false)))
+							i = j + 1
+						} else if finalB == b'H' {
+							let params = ParseTwoCsiParams(data, pStart, j)
+							events.Push(.Key(MakeKeyWithMod(.Home, params.1, false)))
+							i = j + 1
+						} else if finalB == b'F' {
+							let params = ParseTwoCsiParams(data, pStart, j)
+							events.Push(.Key(MakeKeyWithMod(.End, params.1, false)))
+							i = j + 1
+						} else if finalB == b'Z' {
+							events.Push(.Key(KeyEvent{ code: .BackTab; shift: true }))
+							i = j + 1
+						} else {
+							// Unknown CSI sequence: safely skip.
+							i = j + 1
+						}
+					}
+				} else if next == b'O' {
+					// SS3 sequence (arrows, Home/End, F1..F4).
+					if i + 2 >= n {
+						i = n
+					} else {
+						let code = data[i + 2]
+						match code {
+							b'A' => events.Push(.Key(KeyEvent{ code: .Up }))
+							b'B' => events.Push(.Key(KeyEvent{ code: .Down }))
+							b'C' => events.Push(.Key(KeyEvent{ code: .Right }))
+							b'D' => events.Push(.Key(KeyEvent{ code: .Left }))
+							b'H' => events.Push(.Key(KeyEvent{ code: .Home }))
+							b'F' => events.Push(.Key(KeyEvent{ code: .End }))
+							b'P' => events.Push(.Key(KeyEvent{ code: .F(1) }))
+							b'Q' => events.Push(.Key(KeyEvent{ code: .F(2) }))
+							b'R' => events.Push(.Key(KeyEvent{ code: .F(3) }))
+							b'S' => events.Push(.Key(KeyEvent{ code: .F(4) }))
+							_ => {}
+						}
+						i += 3
+					}
+				} else if next == b']' || next == b'P' || next == b'_' || next == b'^' {
+					// OSC / DCS / APC / PM sequence: skip safely until BEL or ST.
+					i = SkipStringSequence(data, i + 2)
+				} else if next == 0x1Bu8 {
+					events.Push(.Key(KeyEvent{ code: .Esc }))
+					i += 1
+				} else if next < 0x20u8 || next == 0x7Fu8 {
+					if let .Some(ke) = DecodeCtrlByte(next, true) {
+						events.Push(.Key(ke))
+					}
+					i += 2
+				} else {
+					let step = DecodeUtf8At(data, i + 1)
+					if step.valid && step.len > 0 {
+						let s = String.FromBytes(data[i + 1..i + 1 + step.len])
+						events.Push(.Key(KeyEvent{ code: .Char(s); alt: true }))
+						i = i + 1 + step.len
+					} else {
+						i += 2
+					}
+				}
+			}
+		} else if b < 0x20u8 || b == 0x7Fu8 {
+			if b == 0x0Du8 && i + 1 < n && data[i + 1] == 0x0Au8 {
+				events.Push(.Key(KeyEvent{ code: .Enter }))
+				i += 2
+			} else {
+				if let .Some(ke) = DecodeCtrlByte(b, false) {
+					events.Push(.Key(ke))
+				}
+				i += 1
+			}
+		} else {
+			let step = DecodeUtf8At(data, i)
+			if step.valid && step.len > 0 {
+				let s = String.FromBytes(data[i..i + step.len])
+				events.Push(.Key(KeyEvent{ code: .Char(s) }))
+				i += step.len
+			} else {
+				i += 1
+			}
+		}
+	}
+	.Ok(events)
+}

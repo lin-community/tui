@@ -1,0 +1,134 @@
+//! `TableWidget` with column width distribution, header, zebra rows, and selection highlight.
+
+/// Multi-column data table widget with sanitized headers/cells and viewport scrolling.
+pub struct TableWidget {
+	pub headers: List[String]
+	pub rows: List[List[String]]
+	pub widths: List[I64] = []
+	pub selected: ?I64 = .None
+	pub offset: I64 = 0
+	pub columnSpacing: I64 = 1
+	pub headerStyle: CellStyle = CellStyle{ fg: COLOR_ACCENT; bg: .Rgb(15u8, 23u8, 42u8); bold: true }
+	pub rowStyle: CellStyle = CellStyle{}
+	pub zebraStyle: CellStyle = CellStyle{ bg: .Rgb(17u8, 26u8, 44u8) }
+	pub highlightStyle: CellStyle = CellStyle{ fg: .Rgb(255u8, 255u8, 255u8); bg: COLOR_PRIMARY; bold: true }
+	pub block: ?Block = .None
+}
+
+/// Computes column count from headers, explicit widths, and first row.
+fun TableColCount(t: TableWidget) -> I64 {
+	var cols = t.headers.Len()
+	if t.widths.Len() > cols {
+		cols = t.widths.Len()
+	}
+	if t.rows.Len() > 0 && t.rows[0].Len() > cols {
+		cols = t.rows[0].Len()
+	}
+	cols
+}
+
+/// Computes per-column terminal widths fitting `availWidth`.
+fun ResolveColumnWidths(t: TableWidget, colCount: I64, availWidth: I64) -> List[I64] {
+	if colCount <= 0 || availWidth <= 0 { return [] }
+	let spacing = if t.columnSpacing > 0 { t.columnSpacing } else { 0 }
+	let totalSpacing = spacing * (colCount - 1)
+	let usable = if availWidth > totalSpacing { availWidth - totalSpacing } else { 0 }
+	let ratios = List[I64].WithCapacity(colCount)
+	var i: I64 = 0
+	for i < colCount {
+		let r = if i < t.widths.Len() && t.widths[i] > 0 { t.widths[i] } else { 1 }
+		ratios.Push(r)
+		i += 1
+	}
+	SplitLengths(usable, ratios)
+}
+
+def TableWidget {
+	/// Renders the table header and visible rows inside `area`.
+	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
+		if area.IsEmpty() { return }
+		let inner: Rect = match self.block {
+			.Some(b) => {
+				b.Render(buf, area)
+				b.Inner(area)
+			}
+			.None => area
+		}
+		if inner.IsEmpty() { return }
+		let colCount = TableColCount(self)
+		if colCount <= 0 { return }
+		let colWidths = ResolveColumnWidths(self, colCount, inner.width)
+		let spacing = if self.columnSpacing > 0 { self.columnSpacing } else { 0 }
+
+		var y = inner.y
+		var bodyHeight = inner.height
+		if self.headers.Len() > 0 {
+			buf.FillRect(Rect{
+				x: inner.x
+				y: y
+				width: inner.width
+				height: 1
+			}, Cell{ ch: " "; style: self.headerStyle })
+			var x = inner.x
+			var c: I64 = 0
+			for c < colCount {
+				let cw = colWidths[c]
+				if c < self.headers.Len() && cw > 0 {
+					buf.WriteText(x, y, self.headers[c], self.headerStyle, cw)
+				}
+				x += cw + spacing
+				c += 1
+			}
+			y += 1
+			bodyHeight -= 1
+		}
+		if bodyHeight <= 0 { return }
+
+		let rowCount = self.rows.Len()
+		var start = if self.offset < 0 { 0 } else { self.offset }
+		if let .Some(sel) = self.selected {
+			if sel >= 0 && sel < rowCount {
+				if sel < start {
+					start = sel
+				} else if sel >= start + bodyHeight {
+					start = sel - bodyHeight + 1
+				}
+			}
+		}
+
+		var r: I64 = 0
+		for r < bodyHeight && start + r < rowCount {
+			let idx = start + r
+			let isSel = match self.selected {
+				.Some(s) => s == idx
+				.None => false
+			}
+			let st = if isSel {
+				self.highlightStyle
+			} else if idx % 2 == 1 {
+				self.zebraStyle
+			} else {
+				self.rowStyle
+			}
+			let rowY = y + r
+			buf.FillRect(Rect{
+				x: inner.x
+				y: rowY
+				width: inner.width
+				height: 1
+			}, Cell{ ch: " "; style: st })
+			let cells = self.rows[idx]
+			var x = inner.x
+			var c: I64 = 0
+			for c < colCount {
+				let cw = colWidths[c]
+				if c < cells.Len() && cw > 0 {
+					buf.WriteText(x, rowY, cells[c], st, cw)
+				}
+				x += cw + spacing
+				c += 1
+			}
+			r += 1
+		}
+	}
+}

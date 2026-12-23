@@ -1,0 +1,116 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestMockTerminalConcurrentRace(t: ^testing.Test) {
+	let term = match MockTerminal.New(80, 24) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("MockTerminal.New failed: " + e.ToString())
+			return
+		}
+	}
+	let tasks: List[Task[I64]] = []
+	var w: I64 = 0
+	for w < 4 {
+		let wid = w
+		let tm = term
+		let task = spawn {
+			var writes: I64 = 0
+			var i: I64 = 0
+			for i < 200 {
+				let msg = "w" + wid.ToString() + ":" + i.ToString() + "\n"
+				match tm.WriteAnsi(msg) {
+					.Ok(_) => {
+						writes += 1
+					}
+					.Err(_) => {}
+				}
+				if i % 20 == 0 {
+					_ = tm.Flush()
+					_ = tm.Size()
+				}
+				if i % 50 == 49 {
+					_ = tm.WriteCount()
+					_ = tm.Output()
+				}
+				i += 1
+			}
+			writes
+		}
+		tasks.Push(task)
+		w += 1
+	}
+	var totalWrites: I64 = 0
+	var k: I64 = 0
+	for k < tasks.Len() {
+		totalWrites += tasks[k].Join()
+		k += 1
+	}
+	t.Equal(totalWrites, 800)
+	t.Equal(term.WriteCount(), 800)
+	t.Equal(term.FlushCount(), 40)
+	term.ClearOutput()
+	t.Equal(term.Output().Len(), 0)
+}
+
+@Test
+fun TestConcurrentDiffAndParseRace(t: ^testing.Test) {
+	let prev = match ScreenBuffer.New(80, 24) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("prev: " + e.ToString())
+			return
+		}
+	}
+	let curr = match ScreenBuffer.New(80, 24) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("curr: " + e.ToString())
+			return
+		}
+	}
+	let th = Theme.Default()
+	curr.WriteText(2, 1, "Lin TUI 并发渲染", th.TitleStyle(), 40)
+	curr.WriteText(2, 2, "Status: OK", CellStyle{ fg: th.success }, 40)
+	let burst = "\x1B[A\x1B[Bhello\x1B[<0;12;5M\x1B[<0;12;5m\x03中文"
+
+	let tasks: List[Task[I64]] = []
+	var w: I64 = 0
+	for w < 4 {
+		let p = prev
+		let c = curr
+		let raw = burst
+		let noColor = w % 2 == 1
+		let task = spawn {
+			var okCount: I64 = 0
+			var i: I64 = 0
+			for i < 200 {
+				let diff = c.DiffAnsi(p, noColor)
+				if diff.Len() > 0 {
+					okCount += 1
+				}
+				match ParseInputEvents(raw.Bytes()) {
+					.Ok(evts) => {
+						if evts.Len() > 0 {
+							okCount += 1
+						}
+					}
+					.Err(_) => {}
+				}
+				i += 1
+			}
+			okCount
+		}
+		tasks.Push(task)
+		w += 1
+	}
+	var sum: I64 = 0
+	var k: I64 = 0
+	for k < tasks.Len() {
+		sum += tasks[k].Join()
+		k += 1
+	}
+	t.Equal(sum, 1600)
+}

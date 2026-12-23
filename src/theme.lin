@@ -1,0 +1,159 @@
+//! Lin Cyan Editorial design tokens and theme presets for terminal widgets.
+
+/// Primary brand blue-cyan (`#0EA5E9`).
+pub const COLOR_PRIMARY: Color = .Rgb(14u8, 165u8, 233u8)
+
+/// Secondary accent cyan (`#06B6D4`).
+pub const COLOR_ACCENT: Color = .Rgb(6u8, 182u8, 212u8)
+
+/// Semantic success emerald (`#10B981`).
+pub const COLOR_SUCCESS: Color = .Rgb(16u8, 185u8, 129u8)
+
+/// Semantic warning amber (`#F59E0B`).
+pub const COLOR_WARN: Color = .Rgb(245u8, 158u8, 11u8)
+
+/// Semantic error rose (`#F43F5E`).
+pub const COLOR_ERROR: Color = .Rgb(244u8, 63u8, 94u8)
+
+/// Muted slate text and divider tone (`#64748B`).
+pub const COLOR_MUTED: Color = .Rgb(100u8, 116u8, 139u8)
+
+/// Theme tokens controlling default widget colors and styles.
+pub struct Theme {
+	pub name: String
+	pub primary: Color
+	pub accent: Color
+	pub success: Color
+	pub warn: Color
+	pub error: Color
+	pub muted: Color
+	pub text: Color
+	pub border: Color
+	pub surface: Color
+	pub headerBg: Color
+	pub zebraBg: Color
+	pub noColor: Bool = false
+}
+
+def Theme {
+	/// Default Lin Cyan Editorial theme (`#0EA5E9`, `#06B6D4`, `#10B981`, `#F59E0B`, `#F43F5E`, `#64748B`).
+	pub fun Default() -> Theme {
+		Theme{
+			name: "lin-cyan"
+			primary: COLOR_PRIMARY
+			accent: COLOR_ACCENT
+			success: COLOR_SUCCESS
+			warn: COLOR_WARN
+			error: COLOR_ERROR
+			muted: COLOR_MUTED
+			text: .Default
+			border: COLOR_MUTED
+			surface: .Default
+			headerBg: .Rgb(15u8, 23u8, 42u8)
+			zebraBg: .Rgb(17u8, 26u8, 44u8)
+			noColor: false
+		}
+	}
+
+	/// High-contrast `MidnightDark` editorial theme.
+	pub fun Dark() -> Theme {
+		Theme{
+			name: "midnight-dark"
+			primary: .Rgb(56u8, 189u8, 248u8)
+			accent: .Rgb(34u8, 211u8, 238u8)
+			success: .Rgb(52u8, 211u8, 153u8)
+			warn: .Rgb(251u8, 191u8, 36u8)
+			error: .Rgb(251u8, 113u8, 133u8)
+			muted: .Rgb(148u8, 163u8, 184u8)
+			text: .Rgb(241u8, 245u8, 249u8)
+			border: .Rgb(30u8, 41u8, 59u8)
+			surface: .Rgb(15u8, 23u8, 42u8)
+			headerBg: .Rgb(22u8, 32u8, 51u8)
+			zebraBg: .Rgb(17u8, 26u8, 44u8)
+			noColor: false
+		}
+	}
+
+	/// Crisp `EditorialLight` theme.
+	pub fun Light() -> Theme {
+		Theme{
+			name: "editorial-light"
+			primary: COLOR_PRIMARY
+			accent: COLOR_ACCENT
+			success: COLOR_SUCCESS
+			warn: COLOR_WARN
+			error: COLOR_ERROR
+			muted: COLOR_MUTED
+			text: .Rgb(15u8, 23u8, 42u8)
+			border: .Rgb(226u8, 232u8, 240u8)
+			surface: .Rgb(255u8, 255u8, 255u8)
+			headerBg: .Rgb(241u8, 245u8, 249u8)
+			zebraBg: .Rgb(248u8, 250u8, 252u8)
+			noColor: false
+		}
+	}
+
+	/// Plain monochrome theme suitable when `NO_COLOR` is active.
+	pub fun NoColor() -> Theme {
+		Theme{
+			name: "no-color"
+			primary: .Default
+			accent: .Default
+			success: .Default
+			warn: .Default
+			error: .Default
+			muted: .Default
+			text: .Default
+			border: .Default
+			surface: .Default
+			headerBg: .Default
+			zebraBg: .Default
+			noColor: true
+		}
+	}
+
+	/// Default text cell style.
+	@NoGC
+	pub fun TextStyle(self) -> CellStyle {
+		CellStyle{ fg: self.text; bg: self.surface }
+	}
+
+	/// Default border cell style.
+	@NoGC
+	pub fun BorderStyle(self) -> CellStyle {
+		CellStyle{ fg: self.border }
+	}
+
+	/// Default bold primary title style.
+	@NoGC
+	pub fun TitleStyle(self) -> CellStyle {
+		CellStyle{ fg: self.primary; bold: true }
+	}
+
+	/// Default highlighted/selected row style.
+	@NoGC
+	pub fun HighlightStyle(self) -> CellStyle {
+		if self.noColor { return CellStyle{ bold: true; reverse: true } }
+		CellStyle{ fg: .Rgb(255u8, 255u8, 255u8); bg: self.primary; bold: true }
+	}
+
+	/// Default table header style.
+	@NoGC
+	pub fun HeaderStyle(self) -> CellStyle {
+		if self.noColor { return CellStyle{ bold: true; underline: true } }
+		CellStyle{ fg: self.accent; bg: self.headerBg; bold: true }
+	}
+
+	/// Default alternating zebra row style.
+	@NoGC
+	pub fun ZebraStyle(self) -> CellStyle {
+		if self.noColor { return CellStyle{} }
+		CellStyle{ fg: self.text; bg: self.zebraBg }
+	}
+
+	/// Default muted/placeholder style.
+	@NoGC
+	pub fun MutedStyle(self) -> CellStyle {
+		CellStyle{ fg: self.muted; dim: true }
+	}
+}

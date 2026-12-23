@@ -1,0 +1,376 @@
+//! Core value types: `Color`, `CellStyle`, `Cell`, and `Rect` layout geometry.
+
+/// Terminal color representation supporting default, 16-color ANSI, 256-color index, and 24-bit RGB.
+pub enum Color {
+	Default
+	Ansi16(U8)
+	Index256(U8)
+	Rgb(U8, U8, U8)
+}
+
+/// Compares two `Color` values without GC allocation.
+@NoGC
+pub fun ColorEq(a: Color, b: Color) -> Bool {
+	match a {
+		.Default => match b {
+			.Default => true
+			_ => false
+		}
+		.Ansi16(x) => match b {
+			.Ansi16(y) => x == y
+			_ => false
+		}
+		.Index256(x) => match b {
+			.Index256(y) => x == y
+			_ => false
+		}
+		.Rgb(r1, g1, b1) => match b {
+			.Rgb(r2, g2, b2) => r1 == r2 && g1 == g2 && b1 == b2
+			_ => false
+		}
+	}
+}
+
+def Color: Eq {
+	@NoGC
+	pub fun Eq(self, other: Color) -> Bool {
+		ColorEq(self, other)
+	}
+}
+
+const HEX_DIGITS: Slice[U8] = b"0123456789ABCDEF"
+
+def Color {
+	/// Formats an RGB color as `#RRGGBB`, or returns a descriptive string for other variants.
+	pub fun ToHex(self) -> String {
+		match self {
+			.Rgb(r, g, b) => {
+				let sb = StringBuilder.WithCapacity(7)
+				sb.AppendByte(b'#')
+				sb.AppendByte(HEX_DIGITS[(r >> 4u8 & 0x0Fu8) as I64])
+				sb.AppendByte(HEX_DIGITS[(r & 0x0Fu8) as I64])
+				sb.AppendByte(HEX_DIGITS[(g >> 4u8 & 0x0Fu8) as I64])
+				sb.AppendByte(HEX_DIGITS[(g & 0x0Fu8) as I64])
+				sb.AppendByte(HEX_DIGITS[(b >> 4u8 & 0x0Fu8) as I64])
+				sb.AppendByte(HEX_DIGITS[(b & 0x0Fu8) as I64])
+				sb.Build()
+			}
+			.Ansi16(c) => "ansi:" + c.ToString()
+			.Index256(c) => "idx:" + c.ToString()
+			.Default => "default"
+		}
+	}
+}
+
+/// Visual attributes for a single terminal cell.
+pub struct CellStyle {
+	pub fg: Color = .Default
+	pub bg: Color = .Default
+	pub bold: Bool = false
+	pub dim: Bool = false
+	pub italic: Bool = false
+	pub underline: Bool = false
+	pub reverse: Bool = false
+}
+
+/// Compares two `CellStyle` values without GC allocation.
+@NoGC
+pub fun StyleEq(a: CellStyle, b: CellStyle) -> Bool {
+	if a.bold != b.bold { return false }
+	if a.dim != b.dim { return false }
+	if a.italic != b.italic { return false }
+	if a.underline != b.underline { return false }
+	if a.reverse != b.reverse { return false }
+	if !ColorEq(a.fg, b.fg) { return false }
+	ColorEq(a.bg, b.bg)
+}
+
+def CellStyle: Eq {
+	@NoGC
+	pub fun Eq(self, other: CellStyle) -> Bool {
+		StyleEq(self, other)
+	}
+}
+
+def CellStyle {
+	/// Returns a plain default style with no colors or attributes.
+	@NoGC
+	pub fun Default() -> CellStyle {
+		CellStyle{}
+	}
+
+	/// Returns `true` if no foreground, background, or SGR modifier is set.
+	@NoGC
+	pub fun IsDefault(self) -> Bool {
+		StyleEq(self, CellStyle{})
+	}
+
+	/// Returns a copy with foreground color replaced.
+	@NoGC
+	pub fun WithFg(self, fg: Color) -> CellStyle {
+		CellStyle{
+			fg: fg
+			bg: self.bg
+			bold: self.bold
+			dim: self.dim
+			italic: self.italic
+			underline: self.underline
+			reverse: self.reverse
+		}
+	}
+
+	/// Returns a copy with background color replaced.
+	@NoGC
+	pub fun WithBg(self, bg: Color) -> CellStyle {
+		CellStyle{
+			fg: self.fg
+			bg: bg
+			bold: self.bold
+			dim: self.dim
+			italic: self.italic
+			underline: self.underline
+			reverse: self.reverse
+		}
+	}
+
+	/// Returns a copy with `bold` toggled.
+	@NoGC
+	pub fun WithBold(self, bold: Bool) -> CellStyle {
+		CellStyle{
+			fg: self.fg
+			bg: self.bg
+			bold: bold
+			dim: self.dim
+			italic: self.italic
+			underline: self.underline
+			reverse: self.reverse
+		}
+	}
+
+	/// Returns a copy with `reverse` toggled.
+	@NoGC
+	pub fun WithReverse(self, reverse: Bool) -> CellStyle {
+		CellStyle{
+			fg: self.fg
+			bg: self.bg
+			bold: self.bold
+			dim: self.dim
+			italic: self.italic
+			underline: self.underline
+			reverse: reverse
+		}
+	}
+
+	/// Returns a copy with `dim` toggled.
+	@NoGC
+	pub fun WithDim(self, dim: Bool) -> CellStyle {
+		CellStyle{
+			fg: self.fg
+			bg: self.bg
+			bold: self.bold
+			dim: dim
+			italic: self.italic
+			underline: self.underline
+			reverse: self.reverse
+		}
+	}
+}
+
+/// A single terminal grid cell containing a sanitized character (or `""` for wide-char continuation) and style.
+pub struct Cell {
+	pub ch: String = " "
+	pub style: CellStyle = CellStyle{}
+}
+
+/// Compares two `Cell` values for exact equality.
+pub fun CellEq(a: Cell, b: Cell) -> Bool {
+	if !StyleEq(a.style, b.style) { return false }
+	a.ch == b.ch
+}
+
+def Cell: Eq {
+	pub fun Eq(self, other: Cell) -> Bool {
+		CellEq(self, other)
+	}
+}
+
+def Cell {
+	/// Returns a blank space cell with default style.
+	@NoGC
+	pub fun Empty() -> Cell {
+		Cell{}
+	}
+}
+
+/// Axis-aligned rectangle measured in terminal cells (`x`, `y` 0-based from top-left).
+pub struct Rect {
+	pub x: I64
+	pub y: I64
+	pub width: I64
+	pub height: I64
+}
+
+def Rect: Eq {
+	@NoGC
+	pub fun Eq(self, other: Rect) -> Bool {
+		self.x == other.x && self.y == other.y && self.width == other.width && self.height == other.height
+	}
+}
+
+/// Distributes `total` cells across positive integer `ratios`, assigning remainder cells to leading segments.
+fun SplitLengths(total: I64, ratios: List[I64]) -> List[I64] {
+	let n = ratios.Len()
+	if n == 0 { return [] }
+	let out = List[I64].WithCapacity(n)
+	if total <= 0 {
+		var i: I64 = 0
+		for i < n {
+			out.Push(0)
+			i += 1
+		}
+		return out
+	}
+	var sum: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let r = ratios[i]
+		if r > 0 {
+			sum += r
+		}
+		i += 1
+	}
+	if sum <= 0 {
+		let base = total / n
+		var rem = total % n
+		i = 0
+		for i < n {
+			var sz = base
+			if rem > 0 {
+				sz += 1
+				rem -= 1
+			}
+			out.Push(sz)
+			i += 1
+		}
+		return out
+	}
+	var assigned: I64 = 0
+	var posCount: I64 = 0
+	i = 0
+	for i < n {
+		let r = ratios[i]
+		if r <= 0 {
+			out.Push(0)
+		} else {
+			let sz = total * r / sum
+			out.Push(sz)
+			assigned += sz
+			posCount += 1
+		}
+		i += 1
+	}
+	var rem = total - assigned
+	if posCount > 0 {
+		i = 0
+		for i < n && rem > 0 {
+			if ratios[i] > 0 {
+				out.Set(i, out[i] + 1)
+				rem -= 1
+			}
+			i += 1
+		}
+	}
+	out
+}
+
+def Rect {
+	/// Constructs a new `Rect`, clamping negative dimensions to `0`.
+	@NoGC
+	pub fun New(x: I64, y: I64, width: I64, height: I64) -> Rect {
+		let w = if width < 0 { 0 } else { width }
+		let h = if height < 0 { 0 } else { height }
+		Rect{
+			x: x
+			y: y
+			width: w
+			height: h
+		}
+	}
+
+	/// Returns `true` when width or height is non-positive.
+	@NoGC
+	pub fun IsEmpty(self) -> Bool {
+		self.width <= 0 || self.height <= 0
+	}
+
+	/// Exclusive right edge (`x + width`).
+	@NoGC
+	pub fun Right(self) -> I64 {
+		self.x + self.width
+	}
+
+	/// Exclusive bottom edge (`y + height`).
+	@NoGC
+	pub fun Bottom(self) -> I64 {
+		self.y + self.height
+	}
+
+	/// Returns a rectangle inset by `margin` cells on every side.
+	@NoGC
+	pub fun Inner(self, margin: I64) -> Rect {
+		if margin <= 0 { return self }
+		let doubleM = margin * 2
+		let w = if self.width > doubleM { self.width - doubleM } else { 0 }
+		let h = if self.height > doubleM { self.height - doubleM } else { 0 }
+		Rect{
+			x: self.x + margin
+			y: self.y + margin
+			width: w
+			height: h
+		}
+	}
+
+	/// Splits this rectangle horizontally (left-to-right columns) according to `ratios`.
+	pub fun SplitHorizontal(self, ratios: List[I64]) -> List[Rect] {
+		let n = ratios.Len()
+		if n == 0 { return [] }
+		let widths = SplitLengths(self.width, ratios)
+		let out = List[Rect].WithCapacity(n)
+		var curX = self.x
+		var i: I64 = 0
+		for i < n {
+			let w = widths[i]
+			out.Push(Rect{
+				x: curX
+				y: self.y
+				width: w
+				height: self.height
+			})
+			curX += w
+			i += 1
+		}
+		out
+	}
+
+	/// Splits this rectangle vertically (top-to-bottom rows) according to `ratios`.
+	pub fun SplitVertical(self, ratios: List[I64]) -> List[Rect] {
+		let n = ratios.Len()
+		if n == 0 { return [] }
+		let heights = SplitLengths(self.height, ratios)
+		let out = List[Rect].WithCapacity(n)
+		var curY = self.y
+		var i: I64 = 0
+		for i < n {
+			let h = heights[i]
+			out.Push(Rect{
+				x: self.x
+				y: curY
+				width: self.width
+				height: h
+			})
+			curY += h
+			i += 1
+		}
+		out
+	}
+}

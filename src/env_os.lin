@@ -1,0 +1,13 @@
+//! Process environment helpers gated on `BuildTarget.HAS_PROCESS` for wasm32/js portability.
+
+@file:When(BuildTarget.HAS_PROCESS)
+
+import std.os
+
+/// Returns `true` when the `NO_COLOR` environment variable is set to a non-empty value.
+pub fun EnvNoColor() -> Bool {
+	match os.LookupEnv("NO_COLOR") {
+		.Some(v) => v.Len() > 0
+		.None => false
+	}
+}

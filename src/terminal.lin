@@ -1,0 +1,230 @@
+//! `Terminal` trait, concurrency-safe `MockTerminal`, and double-buffered `FrameRenderer`.
+
+/// Abstract terminal backend receiving ANSI diff streams.
+pub trait Terminal {
+	fun Size(self) -> Rect ! TuiError
+	fun WriteAnsi(self, data: String) -> Unit ! TuiError
+	fun Flush(self) -> Unit ! TuiError
+}
+
+struct MockTerminalState {
+	width: I64
+	height: I64
+	output: StringBuilder
+	writeCount: I64
+	flushCount: I64
+	closed: Bool
+}
+
+/// Thread-safe in-memory terminal recording ANSI output frames for headless tests.
+pub struct MockTerminal {
+	state: ^MockTerminalState
+	lock: Channel[Bool]
+}
+
+def MockTerminal {
+	/// Creates a new `MockTerminal` with default `TuiLimits`.
+	pub fun New(width: I64, height: I64) -> MockTerminal ! TuiError {
+		if width <= 0 || height <= 0 {
+			return .Err(TuiError.InvalidSize("terminal width and height must be positive"))
+		}
+		let limits = TuiLimits.Default()
+		if width > limits.maxWidth || height > limits.maxHeight || width > limits.maxCells / height {
+			return .Err(TuiError.LimitExceeded("terminal size exceeds TuiLimits"))
+		}
+		let st = box MockTerminalState{
+			width: width
+			height: height
+			output: StringBuilder.New()
+			writeCount: 0
+			flushCount: 0
+			closed: false
+		}
+		.Ok(MockTerminal{ state: st; lock: NewLock() })
+	}
+
+	/// Returns all ANSI bytes written since creation or the last `ClearOutput()`.
+	pub fun Output(self) -> String {
+		AcquireLock(self.lock)
+		let st = self.state
+		let res = (*st).output.Build()
+		ReleaseLock(self.lock)
+		res
+	}
+
+	/// Returns the number of `WriteAnsi` calls recorded.
+	pub fun WriteCount(self) -> I64 {
+		AcquireLock(self.lock)
+		let st = self.state
+		let n = (*st).writeCount
+		ReleaseLock(self.lock)
+		n
+	}
+
+	/// Returns the number of `Flush` calls recorded.
+	pub fun FlushCount(self) -> I64 {
+		AcquireLock(self.lock)
+		let st = self.state
+		let n = (*st).flushCount
+		ReleaseLock(self.lock)
+		n
+	}
+
+	/// Clears captured output bytes without resetting dimensions.
+	pub fun ClearOutput(self) {
+		AcquireLock(self.lock)
+		let st = self.state
+		(*st).output.Clear()
+		ReleaseLock(self.lock)
+	}
+
+	/// Updates the mock terminal dimensions (e.g., to simulate resize events).
+	pub fun Resize(self, width: I64, height: I64) -> Unit ! TuiError {
+		let limits = TuiLimits.Default()
+		match ValidateDimensions(width, height, limits) {
+			.Ok(_) => {}
+			.Err(e) => return .Err(e)
+		}
+		AcquireLock(self.lock)
+		let st = self.state
+		(*st).width = width
+		(*st).height = height
+		ReleaseLock(self.lock)
+		.Ok(.())
+	}
+
+	/// Marks this mock terminal closed so subsequent writes/flushes return `TuiErrorKind.Closed`.
+	pub fun Close(self) {
+		AcquireLock(self.lock)
+		let st = self.state
+		(*st).closed = true
+		ReleaseLock(self.lock)
+	}
+}
+
+def MockTerminal: Terminal {
+	pub fun Size(self) -> Rect ! TuiError {
+		AcquireLock(self.lock)
+		let st = self.state
+		let rect = Rect{
+			x: 0
+			y: 0
+			width: (*st).width
+			height: (*st).height
+		}
+		ReleaseLock(self.lock)
+		.Ok(rect)
+	}
+
+	pub fun WriteAnsi(self, data: String) -> Unit ! TuiError {
+		AcquireLock(self.lock)
+		let st = self.state
+		if (*st).closed {
+			ReleaseLock(self.lock)
+			return .Err(TuiError.Closed("mock terminal is closed"))
+		}
+		(*st).output.Append(data)
+		(*st).writeCount += 1
+		ReleaseLock(self.lock)
+		.Ok(.())
+	}
+
+	pub fun Flush(self) -> Unit ! TuiError {
+		AcquireLock(self.lock)
+		let st = self.state
+		if (*st).closed {
+			ReleaseLock(self.lock)
+			return .Err(TuiError.Closed("mock terminal is closed"))
+		}
+		(*st).flushCount += 1
+		ReleaseLock(self.lock)
+		.Ok(.())
+	}
+}
+
+struct FrameRendererState {
+	curr: ScreenBuffer
+	prev: ScreenBuffer
+	scratch: StringBuilder
+	noColor: Bool
+	hasFirstFrame: Bool
+	limits: TuiLimits
+}
+
+/// Elm-friendly double-buffered frame presenter that diffs current vs. previous frames.
+pub struct FrameRenderer {
+	state: ^FrameRendererState
+}
+
+def FrameRenderer {
+	/// Creates a double-buffered renderer matching `width x height`.
+	pub fun New(width: I64, height: I64, noColor: Bool) -> FrameRenderer ! TuiError {
+		FrameRenderer.NewWithLimits(width, height, noColor, TuiLimits.Default())
+	}
+
+	/// Creates a double-buffered renderer validated against custom `limits`.
+	pub fun NewWithLimits(width: I64, height: I64, noColor: Bool, limits: TuiLimits) -> FrameRenderer ! TuiError {
+		let curr = match ScreenBuffer.NewWithLimits(width, height, limits) {
+			.Ok(b) => b
+			.Err(e) => return .Err(e)
+		}
+		let prev = match ScreenBuffer.NewWithLimits(width, height, limits) {
+			.Ok(b) => b
+			.Err(e) => return .Err(e)
+		}
+		let st = box FrameRendererState{
+			curr: curr
+			prev: prev
+			scratch: StringBuilder.New()
+			noColor: noColor
+			hasFirstFrame: false
+			limits: limits
+		}
+		.Ok(FrameRenderer{ state: st })
+	}
+
+	/// Returns the writable front buffer for the next Elm `View(buf)` pass.
+	@NoGC
+	pub fun Buffer(self) -> ScreenBuffer {
+		let st = self.state
+		(*st).curr
+	}
+
+	/// Computes the ANSI diff for the current frame and swaps the front/back buffers.
+	pub fun FinishFrame(self) -> String {
+		let st = self.state
+		(*st).scratch.Clear()
+		let curr = (*st).curr
+		let prev = (*st).prev
+		if !(*st).hasFirstFrame {
+			(*st).scratch.Append("\x1B[2J\x1B[H")
+			prev.Clear()
+			curr.DiffAnsiInto(prev, (*st).noColor, var (*st).scratch)
+			(*st).hasFirstFrame = true
+		} else {
+			curr.DiffAnsiInto(prev, (*st).noColor, var (*st).scratch)
+		}
+		let out = (*st).scratch.Build()
+		// Swap buffers and clear the new front buffer.
+		(*st).prev = curr
+		(*st).curr = prev
+		(*st).curr.Clear()
+		out
+	}
+
+	/// Diffs, writes to `term`, and flushes when the frame produced non-empty ANSI output.
+	pub fun Present[T](self, term: T) -> String ! TuiError where T: Terminal {
+		let diff = self.FinishFrame()
+		if diff.Len() > 0 {
+			match term.WriteAnsi(diff) {
+				.Ok(_) => {}
+				.Err(e) => return .Err(e)
+			}
+			match term.Flush() {
+				.Ok(_) => {}
+				.Err(e) => return .Err(e)
+			}
+		}
+		.Ok(diff)
+	}
+}

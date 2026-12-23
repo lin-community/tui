@@ -1,0 +1,263 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.bytes
+import std.testing
+
+fun StrHas(s: String, sub: String) -> Bool {
+	s.Bytes().Contains(sub.Bytes())
+}
+
+fun StrStarts(s: String, prefix: String) -> Bool {
+	s.Bytes().StartsWith(prefix.Bytes())
+}
+
+fun StrEnds(s: String, suffix: String) -> Bool {
+	s.Bytes().EndsWith(suffix.Bytes())
+}
+
+@Test
+fun TestLimitsAndBufferValidation(t: ^testing.Test) {
+	let dflt = TuiLimits.Default()
+	t.Equal(dflt.maxWidth, 1024)
+	t.Equal(dflt.maxHeight, 512)
+	t.Equal(dflt.maxInputBytes, 65536)
+	t.Equal(dflt.maxCells, 262144)
+
+	// Invalid zero / negative dimensions
+	match ScreenBuffer.New(0, 10) {
+		.Ok(_) => t.Fail("expected InvalidSize for width=0")
+		.Err(e) => t.Assert(e.kind == .InvalidSize)
+	}
+	match ScreenBuffer.New(10, -5) {
+		.Ok(_) => t.Fail("expected InvalidSize for height=-5")
+		.Err(e) => t.Assert(e.kind == .InvalidSize)
+	}
+
+	// Pre-allocation overflow / budget rejection
+	match ScreenBuffer.New(100000, 10) {
+		.Ok(_) => t.Fail("expected LimitExceeded for huge width")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+	// Exact cell budget boundary: 1024 * 256 = 262144 (OK), 1024 * 257 > 262144 (LimitExceeded)
+	match ScreenBuffer.New(1024, 256) {
+		.Ok(b) => {
+			t.Equal(b.Width(), 1024)
+			t.Equal(b.Height(), 256)
+		}
+		.Err(e) => t.Fail("exact maxCells should pass: " + e.ToString())
+	}
+	match ScreenBuffer.New(1024, 257) {
+		.Ok(_) => t.Fail("maxCells + row should fail with LimitExceeded")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+
+	let small = TuiLimits{
+		maxWidth: 10
+		maxHeight: 5
+		maxInputBytes: 16
+		maxCells: 40
+	}
+	match ScreenBuffer.NewWithLimits(8, 5, small) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("8x5 fits maxCells=40: " + e.ToString())
+	}
+	match ScreenBuffer.NewWithLimits(9, 5, small) {
+		.Ok(_) => t.Fail("9x5=45 exceeds maxCells=40")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+}
+
+@Test
+fun TestThemeDesignTokensAndNoColor(t: ^testing.Test) {
+	let th = Theme.Default()
+	t.Equal(th.primary.ToHex(), "#0EA5E9")
+	t.Equal(th.accent.ToHex(), "#06B6D4")
+	t.Equal(th.success.ToHex(), "#10B981")
+	t.Equal(th.warn.ToHex(), "#F59E0B")
+	t.Equal(th.error.ToHex(), "#F43F5E")
+	t.Equal(th.muted.ToHex(), "#64748B")
+
+	let light = Theme.Light()
+	let dark = Theme.Dark()
+	let nc = Theme.NoColor()
+	t.Assert(!ColorEq(light.surface, dark.surface))
+	t.Assert(nc.noColor)
+	t.Assert(ColorEq(nc.primary, .Default))
+	t.Assert(ColorEq(nc.headerBg, .Default))
+}
+
+@Test
+fun TestRectSplitHorizontalAndVertical(t: ^testing.Test) {
+	let root = Rect{
+		x: 0
+		y: 0
+		width: 10
+		height: 7
+	}
+	let cols = root.SplitHorizontal([1, 1, 1])
+	t.Equal(cols.Len(), 3)
+	t.Equal(cols[0].x, 0)
+	t.Equal(cols[0].width, 4)
+	t.Equal(cols[1].x, 4)
+	t.Equal(cols[1].width, 3)
+	t.Equal(cols[2].x, 7)
+	t.Equal(cols[2].width, 3)
+
+	let rows = root.SplitVertical([1, 2])
+	t.Equal(rows.Len(), 2)
+	t.Equal(rows[0].y, 0)
+	t.Equal(rows[0].height, 3)
+	t.Equal(rows[1].y, 3)
+	t.Equal(rows[1].height, 4)
+
+	let empty = root.SplitHorizontal([])
+	t.Equal(empty.Len(), 0)
+	let inner = root.Inner(2)
+	t.Equal(inner.x, 2)
+	t.Equal(inner.y, 2)
+	t.Equal(inner.width, 6)
+	t.Equal(inner.height, 3)
+}
+
+@Test
+fun TestScreenBufferCellsCjkAndDiff(t: ^testing.Test) {
+	let prev = match ScreenBuffer.New(12, 4) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let curr = match ScreenBuffer.New(12, 4) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+
+	// Zero-change diff must be empty.
+	t.Equal(curr.DiffAnsi(prev, false), "")
+	t.Equal(curr.DiffAnsi(prev, true), "")
+
+	// Out-of-bounds SetCell / GetCell safely clip / return .None.
+	curr.SetCell(-1, 0, Cell{ ch: "X" })
+	curr.SetCell(12, 0, Cell{ ch: "X" })
+	match curr.GetCell(12, 0) {
+		.Some(_) => t.Fail("expected .None for out-of-bounds GetCell")
+		.None => {}
+	}
+
+	let style = CellStyle{ fg: COLOR_PRIMARY; bold: true }
+	curr.WriteText(1, 1, "Hi中文", style, 10)
+	match curr.GetCell(1, 1) {
+		.Some(c) => t.Equal(c.ch, "H")
+		.None => t.Fail("missing H")
+	}
+	match curr.GetCell(3, 1) {
+		.Some(c) => t.Equal(c.ch, "中")
+		.None => t.Fail("missing 中")
+	}
+	match curr.GetCell(4, 1) {
+		.Some(c) => t.Equal(c.ch, "")
+		.None => t.Fail("missing wide-char continuation")
+	}
+	match curr.GetCell(5, 1) {
+		.Some(c) => t.Equal(c.ch, "文")
+		.None => t.Fail("missing 文")
+	}
+
+	// Color diff includes truecolor SGR for #0EA5E9 (14;165;233) and bold.
+	let diffColor = curr.DiffAnsi(prev, false)
+	t.Assert(StrHas(diffColor, "\x1B[2;2H"))
+	t.Assert(StrHas(diffColor, "38;2;14;165;233"))
+	t.Assert(StrHas(diffColor, "Hi中文"))
+	t.Assert(StrEnds(diffColor, "\x1B[0m"))
+
+	// NO_COLOR diff strips ALL SGR color/attribute codes while keeping cursor moves and text.
+	let diffPlain = curr.DiffAnsi(prev, true)
+	t.Assert(StrHas(diffPlain, "\x1B[2;2H"))
+	t.Assert(StrHas(diffPlain, "Hi中文"))
+	t.Assert(!StrHas(diffPlain, "38;2;"))
+	t.Assert(!StrHas(diffPlain, "\x1B[0m"))
+	t.Assert(!StrHas(diffPlain, "\x1B[1"))
+
+	// DiffAnsiInto appends directly to caller-owned StringBuilder.
+	var sb = StringBuilder.New()
+	sb.Append("PRE:")
+	curr.DiffAnsiInto(prev, true, var sb)
+	let combined = sb.Build()
+	t.Assert(StrStarts(combined, "PRE:\x1B[2;2H"))
+
+	// Identical clone diffs to empty string.
+	let snap = curr.Clone()
+	t.Equal(curr.DiffAnsi(snap, false), "")
+
+	// Clear resets grid.
+	curr.Clear()
+	t.Equal(curr.DiffAnsi(prev, false), "")
+}
+
+@Test
+fun TestTerminalTraitAndFrameRenderer(t: ^testing.Test) {
+	let term = match MockTerminal.New(20, 6) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let renderer = match FrameRenderer.New(20, 6, false) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	renderer.Buffer().WriteText(0, 0, "Frame 1", CellStyle{ fg: COLOR_ACCENT }, 20)
+	let d1 = match renderer.Present(term) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(StrHas(d1, "\x1B[2J\x1B[H"))
+	t.Assert(StrHas(d1, "Frame 1"))
+	t.Equal(term.WriteCount(), 1)
+	t.Equal(term.FlushCount(), 1)
+
+	// Identical second frame emits zero bytes and skips WriteAnsi.
+	renderer.Buffer().WriteText(0, 0, "Frame 1", CellStyle{ fg: COLOR_ACCENT }, 20)
+	let d2 = match renderer.Present(term) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(d2, "")
+	t.Equal(term.WriteCount(), 1)
+
+	// Resize & Close behavior.
+	match term.Resize(40, 12) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match term.Size() {
+		.Ok(r) => {
+			t.Equal(r.width, 40)
+			t.Equal(r.height, 12)
+		}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	term.Close()
+	match term.WriteAnsi("after-close") {
+		.Ok(_) => t.Fail("expected Closed error")
+		.Err(e) => t.Assert(e.kind == .Closed)
+	}
+	match term.Flush() {
+		.Ok(_) => t.Fail("expected Closed error on Flush")
+		.Err(e) => t.Assert(e.kind == .Closed)
+	}
+}

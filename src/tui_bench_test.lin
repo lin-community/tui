@@ -1,0 +1,134 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun MustBuf(w: I64, h: I64) -> ScreenBuffer {
+	match ScreenBuffer.New(w, h) {
+		.Ok(b) => b
+		.Err(e) => panic ("bench buffer alloc failed: " + e.ToString())
+	}
+}
+
+@Bench
+fun BenchDiffScreenBuffer80x24(b: ^testing.Bench) {
+	let prev = MustBuf(80, 24)
+	let currA = MustBuf(80, 24)
+	let currB = MustBuf(80, 24)
+	let th = Theme.Default()
+	prev.WriteText(0, 0, "Lin TUI Dashboard · Ready", th.TitleStyle(), 80)
+	var y: I64 = 1
+	for y < 24 {
+		let line = "row " + y.ToString() + " status=OK latency=1.2ms throughput=48k/s"
+		prev.WriteText(0, y, line, CellStyle{ fg: th.muted }, 80)
+		currA.WriteText(0, y, line, CellStyle{ fg: th.muted }, 80)
+		currB.WriteText(0, y, line, CellStyle{ fg: th.muted }, 80)
+		y += 1
+	}
+	// Simulate sparse real-world updates on 3 lines per frame.
+	currA.WriteText(20, 5, "latency=2.4ms", CellStyle{ fg: th.warn; bold: true }, 40)
+	currA.WriteText(20, 12, "throughput=52k/s", CellStyle{ fg: th.success }, 40)
+	currB.WriteText(20, 6, "latency=0.9ms", CellStyle{ fg: th.accent; bold: true }, 40)
+	currB.WriteText(20, 18, "throughput=61k/s", CellStyle{ fg: th.primary }, 40)
+
+	let sbBox = box StringBuilder.WithCapacity(1024)
+	let counter: List[I64] = [0]
+	b.Iter(() => {
+		let step = counter[0]
+		(*sbBox).Clear()
+		let target = if step & 1 == 0 { currA } else { currB }
+		target.DiffAnsiInto(prev, false, var *sbBox)
+		b.Keep((*sbBox).Len())
+		counter.Set(0, step + 1)
+	})
+	b.Keep(counter[0])
+}
+
+@Bench
+fun BenchRenderTableWidget100(b: ^testing.Bench) {
+	let buf = MustBuf(80, 24)
+	let rows: List[List[String]] = []
+	var i: I64 = 0
+	for i < 100 {
+		rows.Push(["svc-" + i.ToString(), "prod-us-east", (10 + i % 90).ToString() + "ms", "HEALTHY"])
+		i += 1
+	}
+	let area = Rect{
+		x: 0
+		y: 0
+		width: 80
+		height: 24
+	}
+	let blk = Block{ title: "Services"; borderStyle: .Rounded }
+	let counter: List[I64] = [0]
+	b.Iter(() => {
+		let step = counter[0]
+		let sel = step % 100
+		let tbl = TableWidget{
+			headers: ["Service", "Region", "P95", "Status"]
+			rows: rows
+			widths: [2, 2, 1, 1]
+			selected: .Some(sel)
+			offset: sel / 20 * 20
+			block: .Some(blk)
+		}
+		buf.Clear()
+		tbl.Render(buf, area)
+		b.Keep(buf.GetCell(1, 2))
+		counter.Set(0, step + 1)
+	})
+	b.Keep(counter[0])
+}
+
+@Bench
+fun BenchParseAnsiInputBurst(b: ^testing.Bench) {
+	let samples: List[String] = ["hello\x1B[A\x1B[B\x1B[1;5C\x1B[<0;12;5M\x1B[<0;12;5m\x03\r\n", "中文输入\x1B[H\x1B[F\x1B[5~\x1B[6~\x1B[<64;4;8M\x1B[Z\x1BOP", "\x1B[200~pasted payload line\x1B[201~\x1B]0;title\x07\x1Bx\x7F", "abcdef\x1B[D\x1B[C\x1B[3~\x1B[2~\x1B[24~\x1B[<32;20;10M"]
+	let counter: List[I64] = [0]
+	b.Iter(() => {
+		let step = counter[0]
+		let s = samples[step % 4]
+		let n = match ParseInputEvents(s.Bytes()) {
+			.Ok(evts) => evts.Len()
+			.Err(e) => panic ("bench parse failed: " + e.ToString())
+		}
+		b.Keep(n)
+		counter.Set(0, step + 1)
+	})
+	b.Keep(counter[0])
+}
+
+@Bench
+fun BenchLayoutSplitTree(b: ^testing.Bench) {
+	let roots: List[Rect] = [Rect{
+		x: 0
+		y: 0
+		width: 80
+		height: 24
+	}, Rect{
+		x: 0
+		y: 0
+		width: 120
+		height: 40
+	}, Rect{
+		x: 0
+		y: 0
+		width: 160
+		height: 48
+	}, Rect{
+		x: 0
+		y: 0
+		width: 200
+		height: 60
+	}]
+	let counter: List[I64] = [0]
+	b.Iter(() => {
+		let step = counter[0]
+		let root = roots[step % 4]
+		let vParts = root.SplitVertical([1, 4, 1])
+		let mainCols = vParts[1].SplitHorizontal([1, 3, 1])
+		let subRows = mainCols[1].SplitVertical([2, 1])
+		let acc = vParts[0].height + mainCols[0].width + subRows[0].height + subRows[1].width
+		b.Keep(acc)
+		counter.Set(0, step + 1)
+	})
+	b.Keep(counter[0])
+}
