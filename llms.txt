@@ -1,0 +1,113 @@
+# tui 0.1.0 — AI Quick Reference (llms.txt)
+
+> Zero-dependency, 100% pure-Lin fullscreen terminal UI framework with double-buffered ANSI diff rendering, Sans-IO VT100/CSI/SGR-mouse decoding, Elm-friendly widgets, and `NO_COLOR`.
+
+- Package: `lin-community/tui` `0.1.0` (`lin >=0.20.0`, validated on `0.20.2`); `entry = "src"`; **zero dependencies**, 100% `[pure]` (no FFI/`unsafe`/`stty`).
+- `lin.toml` dependency:
+  ```toml
+  [dependencies]
+  "lin-community/tui" = ">=0.1.0"
+  ```
+- Import: `import tui`. Error type: `tui.TuiError`.
+- Gate: `EnvNoColor() -> Bool` is gated `@file:When(BuildTarget.HAS_PROCESS)` (not defined on wasm32/js/bare).
+
+## Core Types, Errors & Theme
+- `enum Color { Default Ansi16(U8) Index256(U8) Rgb(U8, U8, U8) }` — implements `Eq`, `.ToHex() -> String` (`"#RRGGBB"`, `"ansi:N"`, `"idx:N"`, `"default"`). Helper: `ColorEq(a, b) -> Bool`.
+- `struct CellStyle { fg: Color = .Default; bg: Color = .Default; bold: Bool = false; dim: Bool = false; italic: Bool = false; underline: Bool = false; reverse: Bool = false }` — `.Default()`, `.IsDefault()`, `.WithFg`, `.WithBg`, `.WithBold`, `.WithReverse`, `.WithDim` (no `WithItalic`/`WithUnderline`, set struct fields directly). Helper: `StyleEq(a, b)`.
+- `struct Cell { ch: String = " "; style: CellStyle = CellStyle{} }` — `.Empty()`, `CellEq(a, b)`.
+- `struct Rect { x: I64; y: I64; width: I64; height: I64 }` — `.New(x, y, w, h)` (clamps `<0` to `0`), `.IsEmpty()`, `.Right()`, `.Bottom()`, `.Inner(margin)`, `.SplitHorizontal(ratios: List[I64])`, `.SplitVertical(ratios: List[I64])`.
+- `enum TuiErrorKind { InvalidSize InvalidInput LimitExceeded Io Closed Unsupported }`
+- `struct TuiError { pub kind: TuiErrorKind; pub message: String }` — `.New(kind, msg)`, `.InvalidSize`, `.InvalidInput`, `.LimitExceeded`, `.Io`, `.Closed`, `.Unsupported`.
+- `struct TuiLimits { maxWidth: I64 = 1024; maxHeight: I64 = 512; maxInputBytes: I64 = 65536; maxCells: I64 = 262144 }` — `.Default()`.
+- `const COLOR_PRIMARY` (`#0EA5E9`), `COLOR_ACCENT` (`#06B6D4`), `COLOR_SUCCESS` (`#10B981`), `COLOR_WARN` (`#F59E0B`), `COLOR_ERROR` (`#F43F5E`), `COLOR_MUTED` (`#64748B`). (**See `#ISSUE-077` below before using cross-package!**)
+- `struct Theme { name; primary; accent; success; warn; error; muted; text; border; surface; headerBg; zebraBg; noColor: Bool = false }` — `.Default()`, `.Dark()`, `.Light()`, `.NoColor()`, `.TextStyle()`, `.BorderStyle()`, `.TitleStyle()`, `.HighlightStyle()`, `.HeaderStyle()`, `.ZebraStyle()`, `.MutedStyle()`.
+
+## Text, Buffer, Terminal & Input
+- Text (`src/text.lin`): `IsControlCode(code: U32)`, `CharDisplayWidth(code: U32)` (0/1/2), `DisplayWidth(s)`, `SanitizeText(s)` (`ESC` -> `"^["`, `\t`/`\n`/`\r` -> `" "`, other C0/DEL/C1 -> `"?"`), `SanitizeCellChar(ch)`, `TruncateToWidth(s, maxWidth)`, `WrapTextToWidth(text, maxWidth) -> List[String]`, `CharCount(s)`, `CharIndexToByteOffset(s, charIdx)`.
+- `ScreenBuffer` (no internal lock): `.New(w, h) -> ScreenBuffer ! TuiError`, `.NewWithLimits(w, h, limits)`, `.Width()`, `.Height()`, `.Clear()`, `.SetCell(x, y, cell)`, `.GetCell(x, y) -> ?Cell`, `.FillRect(area, cell)`, `.WriteText(x, y, text, style, maxWidth)`, `.DiffAnsi(prev, noColor) -> String`, `.DiffAnsiInto(prev, noColor, var out: StringBuilder)`, `.Clone()`.
+- `trait Terminal { fun Size(self) -> Rect ! TuiError; fun WriteAnsi(self, data: String) -> Unit ! TuiError; fun Flush(self) -> Unit ! TuiError }`.
+- `MockTerminal` (mutex-guarded): `.New(w, h) -> MockTerminal ! TuiError`, `.Output() -> String`, `.WriteCount()`, `.FlushCount()`, `.ClearOutput()`, `.Resize(w, h)`, `.Close()`.
+- `FrameRenderer` (no internal lock): `.New(w, h, noColor) -> FrameRenderer ! TuiError`, `.NewWithLimits(w, h, noColor, limits)`, `.Buffer() -> ScreenBuffer`, `.FinishFrame() -> String`, `.Present[T](term: T) -> String ! TuiError where T: Terminal` (generic, NOT `dyn Terminal`).
+- Input (`src/input.lin`):
+  - `enum KeyCode { Char(String) Enter Esc Backspace Tab BackTab Up Down Left Right Home End PageUp PageDown Delete Insert F(I64) }`
+  - `struct KeyEvent { code: KeyCode; ctrl: Bool = false; alt: Bool = false; shift: Bool = false }`
+  - `enum MouseKind { Down Up Drag Move ScrollUp ScrollDown }`
+  - `struct MouseEvent { kind: MouseKind; button: U8; x: I64; y: I64 }` (0-based coords)
+  - `enum InputEvent { Key(KeyEvent) Mouse(MouseEvent) Resize(I64, I64) Paste(String) }`
+  - `ParseInputEvents(data: Slice[U8]) -> List[InputEvent] ! TuiError`, `ParseInputEventsWithLimits(data, limits)`.
+
+## Built-in Widgets
+- `enum BorderStyle { None Plain Rounded Double }`
+- `Block`: `{ title: ""; borderStyle: .Rounded; style; borderCellStyle; titleStyle }` — `.Default()`, `.Inner(area) -> Rect`, `.Render(buf, area)`.
+- `Paragraph`: `{ text; style; wrap: true; block: .None }` — `.Render(buf, area)`.
+- `ListWidget`: `{ items; selected: .None; offset: 0; style; highlightStyle; highlightSymbol: "> "; block: .None }` — `.Render(buf, area)` (auto-scrolls to `selected`).
+- `TextInput`: `{ value: ""; cursor: 0; placeholder: ""; style; cursorStyle; placeholderStyle; block: .None }` — **immutable** `.InsertChar(ch)`, `.Backspace()`, `.Delete()`, `.MoveLeft()`, `.MoveRight()`, `.MoveHome()`, `.MoveEnd()`, `.Render(buf, area)`.
+- `Gauge`: `{ ratio: 0.0; label: ""; filledStyle; emptyStyle; block: .None }` — `.Render(buf, area)` (clamps `ratio` to `[0.0, 1.0]`).
+- `Tabs`: `{ titles; selected: 0; divider: " │ "; style; highlightStyle; block: .None }` — `.Render(buf, area)`.
+- `TableWidget`: `{ headers; rows; widths: [] (ratios, NOT fixed cols); selected: .None; offset: 0; columnSpacing: 1; headerStyle; rowStyle; zebraStyle; highlightStyle; block: .None }` — `.Render(buf, area)`.
+
+## Gotchas & Non-Goals
+- **Cross-package `const` enum bug (`#ISSUE-077`)**: on Lin 0.20.2, calling `tui.COLOR_PRIMARY.ToHex()` degrades to `Unit` and `tui.ColorEq(tui.COLOR_PRIMARY, ...)` triggers `SEM010`. **Always use `tui.Theme.Default().primary` / `.accent` (struct field) or `tui.Color.Rgb(14u8, 165u8, 233u8)`** from downstream packages!
+- **No raw mode / alt screen / TTY size / blocking loop**: because `tui` is strictly `[pure]`, pair it with a platform adapter implementing `Terminal` (`Size`/`WriteAnsi`/`Flush`) for live interactive TTY sessions.
+- **Redraw every frame**: `FrameRenderer.FinishFrame()` emits `\x1B[2J\x1B[H` on frame 1 only, swaps `curr`/`prev`, and **clears `curr`**. Identical frames emit `""` and skip `WriteAnsi`/`Flush`.
+- **`TextInput` is immutable**: always reassign (`input = input.InsertChar(s)`).
+- **`Block.style` is not filled**: `Block.Render` draws only border glyphs (`borderCellStyle`) and title (`titleStyle`).
+- **`noColor: true`**: strips ALL SGR codes including `\x1B[0m`, keeping cursor moves and text.
+- **Input decoder**: SGR mouse only (legacy X10/UTF-8 ignored); `InputEvent.Resize` is never emitted by `ParseInputEvents`; `\r\n` collapses to one `Enter`; unterminated bracketed paste consumes to EOF.
+- **Sanitization**: `SanitizeText` neutralizes C0/DEL/C1 control bytes automatically inside widgets and `WriteText`.
+
+## Quick Recipes
+
+### 1. Double-Buffered Dashboard Frame (`MockTerminal`)
+```lin
+import tui
+
+fun RenderDashboard() -> String ! tui.TuiError {
+	let term = try tui.MockTerminal.New(80, 24)
+	let renderer = try tui.FrameRenderer.New(80, 24, false)
+	let rows = tui.Rect{ x: 0; y: 0; width: 80; height: 24 }.SplitVertical([3, 18, 3])
+	let theme = tui.Theme.Default()
+	let _primaryHex = theme.primary.ToHex() // avoid tui.COLOR_PRIMARY.ToHex() (#ISSUE-077)
+	let buf = renderer.Buffer()
+
+	tui.Tabs{ titles: ["Overview", "Logs", "Settings"]; selected: 0 }.Render(buf, rows[0])
+	tui.TableWidget{
+		headers: ["Service", "Region", "Latency", "Status"]
+		rows: [["api", "us-east", "12ms", "OK"], ["worker", "eu-west", "28ms", "OK"]]
+		widths: [2, 2, 1, 1]
+		selected: .Some(0)
+		block: .Some(tui.Block{ title: "Cluster"; borderStyle: .Rounded; titleStyle: theme.TitleStyle() })
+	}.Render(buf, rows[1])
+	tui.Gauge{ ratio: 0.72; label: "CPU 72%" }.Render(buf, rows[2])
+
+	try renderer.Present(term)
+	.Ok(term.Output())
+}
+```
+
+### 2. Decoding VT100/SGR-Mouse Input into `TextInput`
+```lin
+import tui
+
+fun HandleInput(raw: Slice[U8], var input: tui.TextInput) -> tui.TextInput ! tui.TuiError {
+	let events = try tui.ParseInputEvents(raw)
+	var i: I64 = 0
+	for i < events.Len() {
+		match events[i] {
+			.Key(ke) => match ke.code {
+				.Char(s) => { if !ke.ctrl { input = input.InsertChar(s) } }
+				.Backspace => { input = input.Backspace() }
+				.Delete => { input = input.Delete() }
+				.Left => { input = input.MoveLeft() }
+				.Right => { input = input.MoveRight() }
+				.Home => { input = input.MoveHome() }
+				.End => { input = input.MoveEnd() }
+				_ => {}
+			}
+			_ => {}
+		}
+		i += 1
+	}
+	.Ok(input)
+}
+```
