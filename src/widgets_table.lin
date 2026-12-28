@@ -29,14 +29,28 @@ fun TableColCount(t: TableWidget) -> I64 {
 
 /// Computes per-column terminal widths fitting `availWidth`.
 fun ResolveColumnWidths(t: TableWidget, colCount: I64, availWidth: I64) -> List[I64] {
-	if colCount <= 0 || availWidth <= 0 { return [] }
-	let spacing = if t.columnSpacing > 0 { t.columnSpacing } else { 0 }
+	if colCount <= 0 || availWidth <= 0 {
+		return []
+	}
+	let spacing = if t.columnSpacing > 0 {
+		t.columnSpacing
+	} else {
+		0
+	}
 	let totalSpacing = spacing * (colCount - 1)
-	let usable = if availWidth > totalSpacing { availWidth - totalSpacing } else { 0 }
+	let usable = if availWidth > totalSpacing {
+		availWidth - totalSpacing
+	} else {
+		0
+	}
 	let ratios = List[I64].WithCapacity(colCount)
 	var i: I64 = 0
 	for i < colCount {
-		let r = if i < t.widths.Len() && t.widths[i] > 0 { t.widths[i] } else { 1 }
+		let r = if i < t.widths.Len() && t.widths[i] > 0 {
+			t.widths[i]
+		} else {
+			1
+		}
 		ratios.Push(r)
 		i += 1
 	}
@@ -46,7 +60,9 @@ fun ResolveColumnWidths(t: TableWidget, colCount: I64, availWidth: I64) -> List[
 def TableWidget {
 	/// Renders the table header and visible rows inside `area`.
 	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
-		if area.IsEmpty() { return }
+		if area.IsEmpty() {
+			return
+		}
 		let inner: Rect = match self.block {
 			.Some(b) => {
 				b.Render(buf, area)
@@ -54,21 +70,32 @@ def TableWidget {
 			}
 			.None => area
 		}
-		if inner.IsEmpty() { return }
+		if inner.IsEmpty() {
+			return
+		}
 		let colCount = TableColCount(self)
-		if colCount <= 0 { return }
+		if colCount <= 0 {
+			return
+		}
 		let colWidths = ResolveColumnWidths(self, colCount, inner.width)
-		let spacing = if self.columnSpacing > 0 { self.columnSpacing } else { 0 }
+		let spacing = if self.columnSpacing > 0 {
+			self.columnSpacing
+		} else {
+			0
+		}
 
 		var y = inner.y
 		var bodyHeight = inner.height
 		if self.headers.Len() > 0 {
-			buf.FillRect(Rect{
-				x: inner.x
-				y: y
-				width: inner.width
-				height: 1
-			}, Cell{ ch: " "; style: self.headerStyle })
+			buf.FillRect(
+				Rect{
+					x: inner.x
+					y: y
+					width: inner.width
+					height: 1
+				},
+				Cell{ ch: " "; style: self.headerStyle },
+			)
 			var x = inner.x
 			var c: I64 = 0
 			for c < colCount {
@@ -82,7 +109,9 @@ def TableWidget {
 			y += 1
 			bodyHeight -= 1
 		}
-		if bodyHeight <= 0 { return }
+		if bodyHeight <= 0 {
+			return
+		}
 
 		let rowCount = self.rows.Len()
 		var start = if self.offset < 0 { 0 } else { self.offset }
@@ -111,12 +140,15 @@ def TableWidget {
 				self.rowStyle
 			}
 			let rowY = y + r
-			buf.FillRect(Rect{
-				x: inner.x
-				y: rowY
-				width: inner.width
-				height: 1
-			}, Cell{ ch: " "; style: st })
+			buf.FillRect(
+				Rect{
+					x: inner.x
+					y: rowY
+					width: inner.width
+					height: 1
+				},
+				Cell{ ch: " "; style: st },
+			)
 			let cells = self.rows[idx]
 			var x = inner.x
 			var c: I64 = 0

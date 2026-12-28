@@ -32,14 +32,14 @@ fun BenchDiffScreenBuffer80x24(b: ^testing.Bench) {
 
 	let sbBox = box StringBuilder.WithCapacity(1024)
 	let counter: List[I64] = [0]
-	b.Iter(() => {
+	b.Iter { =>
 		let step = counter[0]
 		(*sbBox).Clear()
-		let target = if step & 1 == 0 { currA } else { currB }
+		let target = if (step & 1) == 0 { currA } else { currB }
 		target.DiffAnsiInto(prev, false, var *sbBox)
 		b.Keep((*sbBox).Len())
 		counter.Set(0, step + 1)
-	})
+	}
 	b.Keep(counter[0])
 }
 
@@ -60,7 +60,7 @@ fun BenchRenderTableWidget100(b: ^testing.Bench) {
 	}
 	let blk = Block{ title: "Services"; borderStyle: .Rounded }
 	let counter: List[I64] = [0]
-	b.Iter(() => {
+	b.Iter { =>
 		let step = counter[0]
 		let sel = step % 100
 		let tbl = TableWidget{
@@ -75,15 +75,20 @@ fun BenchRenderTableWidget100(b: ^testing.Bench) {
 		tbl.Render(buf, area)
 		b.Keep(buf.GetCell(1, 2))
 		counter.Set(0, step + 1)
-	})
+	}
 	b.Keep(counter[0])
 }
 
 @Bench
 fun BenchParseAnsiInputBurst(b: ^testing.Bench) {
-	let samples: List[String] = ["hello\x1B[A\x1B[B\x1B[1;5C\x1B[<0;12;5M\x1B[<0;12;5m\x03\r\n", "中文输入\x1B[H\x1B[F\x1B[5~\x1B[6~\x1B[<64;4;8M\x1B[Z\x1BOP", "\x1B[200~pasted payload line\x1B[201~\x1B]0;title\x07\x1Bx\x7F", "abcdef\x1B[D\x1B[C\x1B[3~\x1B[2~\x1B[24~\x1B[<32;20;10M"]
+	let samples: List[String] = [
+		"hello\x1B[A\x1B[B\x1B[1;5C\x1B[<0;12;5M\x1B[<0;12;5m\x03\r\n",
+		"中文输入\x1B[H\x1B[F\x1B[5~\x1B[6~\x1B[<64;4;8M\x1B[Z\x1BOP",
+		"\x1B[200~pasted payload line\x1B[201~\x1B]0;title\x07\x1Bx\x7F",
+		"abcdef\x1B[D\x1B[C\x1B[3~\x1B[2~\x1B[24~\x1B[<32;20;10M",
+	]
 	let counter: List[I64] = [0]
-	b.Iter(() => {
+	b.Iter { =>
 		let step = counter[0]
 		let s = samples[step % 4]
 		let n = match ParseInputEvents(s.Bytes()) {
@@ -92,35 +97,40 @@ fun BenchParseAnsiInputBurst(b: ^testing.Bench) {
 		}
 		b.Keep(n)
 		counter.Set(0, step + 1)
-	})
+	}
 	b.Keep(counter[0])
 }
 
 @Bench
 fun BenchLayoutSplitTree(b: ^testing.Bench) {
-	let roots: List[Rect] = [Rect{
-		x: 0
-		y: 0
-		width: 80
-		height: 24
-	}, Rect{
-		x: 0
-		y: 0
-		width: 120
-		height: 40
-	}, Rect{
-		x: 0
-		y: 0
-		width: 160
-		height: 48
-	}, Rect{
-		x: 0
-		y: 0
-		width: 200
-		height: 60
-	}]
+	let roots: List[Rect] = [
+		Rect{
+			x: 0
+			y: 0
+			width: 80
+			height: 24
+		},
+		Rect{
+			x: 0
+			y: 0
+			width: 120
+			height: 40
+		},
+		Rect{
+			x: 0
+			y: 0
+			width: 160
+			height: 48
+		},
+		Rect{
+			x: 0
+			y: 0
+			width: 200
+			height: 60
+		},
+	]
 	let counter: List[I64] = [0]
-	b.Iter(() => {
+	b.Iter { =>
 		let step = counter[0]
 		let root = roots[step % 4]
 		let vParts = root.SplitVertical([1, 4, 1])
@@ -129,6 +139,6 @@ fun BenchLayoutSplitTree(b: ^testing.Bench) {
 		let acc = vParts[0].height + mainCols[0].width + subRows[0].height + subRows[1].width
 		b.Keep(acc)
 		counter.Set(0, step + 1)
-	})
+	}
 	b.Keep(counter[0])
 }

@@ -58,12 +58,16 @@ pub enum InputEvent {
 /// Parses an unsigned non-negative integer from ASCII digits inside `bytes[start..end]`.
 @NoGC
 fun ParseCsiInt(bytes: Slice[U8], start: I64, end: I64) -> I64 {
-	if start >= end { return 0 }
+	if start >= end {
+		return 0
+	}
 	var acc: I64 = 0
 	var i = start
 	for i < end {
 		let b = bytes[i]
-		if b < b'0' || b > b'9' { break }
+		if b < b'0' || b > b'9' {
+			break
+		}
 		let d = (b - b'0') as I64
 		if acc < 100000000 {
 			acc = acc * 10 + d
@@ -79,9 +83,9 @@ fun MakeKeyWithMod(code: KeyCode, modVal: I64, extraAlt: Bool) -> KeyEvent {
 	let m = if modVal > 0 { modVal - 1 } else { 0 }
 	KeyEvent{
 		code: code
-		shift: m & 1 != 0
-		alt: extraAlt || m & 2 != 0
-		ctrl: m & 4 != 0
+		shift: (m & 1) != 0
+		alt: extraAlt || (m & 2) != 0
+		ctrl: (m & 4) != 0
 	}
 }
 
@@ -106,28 +110,26 @@ fun ParseSgrMouse(bytes: Slice[U8], start: I64, end: I64, finalByte: U8) -> ?Mou
 		}
 		i += 1
 	}
-	if semi1 <= start || semi2 <= semi1 + 1 || semi2 + 1 >= end { return .None }
+	if semi1 <= start || semi2 <= semi1 + 1 || semi2 + 1 >= end {
+		return .None
+	}
 	let cb = ParseCsiInt(bytes, start, semi1)
 	let rawX = ParseCsiInt(bytes, semi1 + 1, semi2)
 	let rawY = ParseCsiInt(bytes, semi2 + 1, end)
 	let x = if rawX > 0 { rawX - 1 } else { 0 }
 	let y = if rawY > 0 { rawY - 1 } else { 0 }
 	let isRelease = finalByte == b'm'
-	let isMotion = cb & 32 != 0
-	let isWheel = cb & 64 != 0
+	let isMotion = (cb & 32) != 0
+	let isWheel = (cb & 64) != 0
 	let btn = (cb & 3) as U8
 	let kind: MouseKind = if isWheel {
-		if cb & 1 != 0 {
+		if (cb & 1) != 0 {
 			.ScrollDown
 		} else {
 			.ScrollUp
 		}
 	} else if isMotion {
-		if btn == 3u8 {
-			.Move
-		} else {
-			.Drag
-		}
+		if btn == 3u8 { .Move } else { .Drag }
 	} else if isRelease {
 		.Up
 	} else {
@@ -185,7 +187,9 @@ fun ParseTwoCsiParams(bytes: Slice[U8], start: I64, end: I64) -> struct(I64, I64
 		}
 		i += 1
 	}
-	if semi < 0 { return .(ParseCsiInt(bytes, start, end), 0) }
+	if semi < 0 {
+		return .(ParseCsiInt(bytes, start, end), 0)
+	}
 	let p1 = ParseCsiInt(bytes, start, semi)
 	let p2 = ParseCsiInt(bytes, semi + 1, end)
 	.(p1, p2)
@@ -198,7 +202,8 @@ fun FindBracketedPasteEnd(bytes: Slice[U8], start: I64) -> struct(I64, I64) {
 	// End marker: ESC [ 2 0 1 ~ (6 bytes)
 	var i = start
 	for i + 5 < n {
-		if bytes[i] == 0x1Bu8 && bytes[i + 1] == b'[' && bytes[i + 2] == b'2' && bytes[i + 3] == b'0' && bytes[i + 4] == b'1' && bytes[i + 5] == b'~' {
+		if bytes[i] == 0x1Bu8 && bytes[i + 1] == b'[' && bytes[i + 2] == b'2' &&
+				bytes[i + 3] == b'0' && bytes[i + 4] == b'1' && bytes[i + 5] == b'~' {
 			return .(i, i + 6)
 		}
 		i += 1
@@ -213,8 +218,12 @@ fun SkipStringSequence(bytes: Slice[U8], start: I64) -> I64 {
 	var i = start
 	for i < n {
 		let b = bytes[i]
-		if b == 0x07u8 { return i + 1 }
-		if b == 0x1Bu8 && i + 1 < n && bytes[i + 1] == b'\\' { return i + 2 }
+		if b == 0x07u8 {
+			return i + 1
+		}
+		if b == 0x1Bu8 && i + 1 < n && bytes[i + 1] == b'\\' {
+			return i + 2
+		}
 		i += 1
 	}
 	n
@@ -225,7 +234,9 @@ fun DecodeCtrlByte(b: U8, alt: Bool) -> ?KeyEvent {
 	if b == 0x0Du8 || b == 0x0Au8 {
 		return .Some(KeyEvent{ code: .Enter; alt: alt })
 	}
-	if b == 0x09u8 { return .Some(KeyEvent{ code: .Tab; alt: alt }) }
+	if b == 0x09u8 {
+		return .Some(KeyEvent{ code: .Tab; alt: alt })
+	}
 	if b == 0x7Fu8 || b == 0x08u8 {
 		return .Some(KeyEvent{ code: .Backspace; alt: alt })
 	}

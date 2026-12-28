@@ -133,21 +133,27 @@ def Theme {
 	/// Default highlighted/selected row style.
 	@NoGC
 	pub fun HighlightStyle(self) -> CellStyle {
-		if self.noColor { return CellStyle{ bold: true; reverse: true } }
+		if self.noColor {
+			return CellStyle{ bold: true; reverse: true }
+		}
 		CellStyle{ fg: .Rgb(255u8, 255u8, 255u8); bg: self.primary; bold: true }
 	}
 
 	/// Default table header style.
 	@NoGC
 	pub fun HeaderStyle(self) -> CellStyle {
-		if self.noColor { return CellStyle{ bold: true; underline: true } }
+		if self.noColor {
+			return CellStyle{ bold: true; underline: true }
+		}
 		CellStyle{ fg: self.accent; bg: self.headerBg; bold: true }
 	}
 
 	/// Default alternating zebra row style.
 	@NoGC
 	pub fun ZebraStyle(self) -> CellStyle {
-		if self.noColor { return CellStyle{} }
+		if self.noColor {
+			return CellStyle{}
+		}
 		CellStyle{ fg: self.text; bg: self.zebraBg }
 	}
 

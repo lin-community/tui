@@ -61,17 +61,9 @@ fun WriteColorSgr(color: Color, isBg: Bool, var dst: Array[U8, 64], pos: I64) ->
 		.Ansi16(code) => {
 			let c = code as I64
 			let sgr = if isBg {
-				if c < 8 {
-					40 + c
-				} else {
-					100 + (c - 8)
-				}
+				if c < 8 { 40 + c } else { 100 + (c - 8) }
 			} else {
-				if c < 8 {
-					30 + c
-				} else {
-					90 + (c - 8)
-				}
+				if c < 8 { 30 + c } else { 90 + (c - 8) }
 			}
 			WriteDecU8(sgr, var dst, p)
 		}
@@ -101,11 +93,21 @@ fun WriteColorSgr(color: Color, isBg: Bool, var dst: Array[U8, 64], pos: I64) ->
 /// Returns `true` when transitioning from `cur` to `next` requires disabling an active attribute.
 @NoGC
 fun StyleNeedsReset(cur: CellStyle, next: CellStyle) -> Bool {
-	if cur.bold && !next.bold { return true }
-	if cur.dim && !next.dim { return true }
-	if cur.italic && !next.italic { return true }
-	if cur.underline && !next.underline { return true }
-	if cur.reverse && !next.reverse { return true }
+	if cur.bold && !next.bold {
+		return true
+	}
+	if cur.dim && !next.dim {
+		return true
+	}
+	if cur.italic && !next.italic {
+		return true
+	}
+	if cur.underline && !next.underline {
+		return true
+	}
+	if cur.reverse && !next.reverse {
+		return true
+	}
 	false
 }
 
@@ -120,7 +122,7 @@ fun FormatStyleTransition(cur: CellStyle, next: CellStyle, var dst: Array[U8, 64
 		return 4
 	}
 	var base = cur
-	var needReset = StyleNeedsReset(cur, next)
+	let needReset = StyleNeedsReset(cur, next)
 	dst[0] = 0x1Bu8
 	dst[1] = b'['
 	var p: I64 = 2
@@ -192,15 +194,21 @@ fun FormatStyleTransition(cur: CellStyle, next: CellStyle, var dst: Array[U8, 64
 		p = WriteColorSgr(next.bg, true, var dst, p)
 		wrote = true
 	}
-	if !wrote { return 0 }
+	if !wrote {
+		return 0
+	}
 	dst[p] = b'm'
 	p + 1
 }
 
 /// Checks whether two cells are visually identical in the chosen color mode.
 fun CellsEqualForDiff(a: Cell, b: Cell, noColor: Bool) -> Bool {
-	if a.ch != b.ch { return false }
-	if noColor { return true }
+	if a.ch != b.ch {
+		return false
+	}
+	if noColor {
+		return true
+	}
 	StyleEq(a.style, b.style)
 }
 
@@ -258,7 +266,9 @@ def ScreenBuffer {
 		let st = self.state
 		let w = (*st).width
 		let h = (*st).height
-		if x < 0 || y < 0 || x >= w || y >= h { return }
+		if x < 0 || y < 0 || x >= w || y >= h {
+			return
+		}
 		let safe = Cell{ ch: SanitizeCellChar(cell.ch); style: cell.style }
 		(*st).cells.Set(y * w + x, safe)
 	}
@@ -268,7 +278,9 @@ def ScreenBuffer {
 		let st = self.state
 		let w = (*st).width
 		let h = (*st).height
-		if x < 0 || y < 0 || x >= w || y >= h { return .None }
+		if x < 0 || y < 0 || x >= w || y >= h {
+			return .None
+		}
 		.Some((*st).cells[y * w + x])
 	}
 
@@ -302,7 +314,9 @@ def ScreenBuffer {
 		let st = self.state
 		let w = (*st).width
 		let h = (*st).height
-		if y < 0 || y >= h || maxWidth <= 0 || x >= w { return }
+		if y < 0 || y >= h || maxWidth <= 0 || x >= w {
+			return
+		}
 		let clean = SanitizeText(text)
 		let bytes = clean.Bytes()
 		let n = bytes.Len()
@@ -311,14 +325,24 @@ def ScreenBuffer {
 		let rowBase = y * w
 		for i < n && col < maxWidth {
 			let cx = x + col
-			if cx >= w { break }
+			if cx >= w {
+				break
+			}
 			let step = DecodeUtf8At(bytes, i)
-			if step.len <= 0 { break }
-			let cw = if step.valid { CharDisplayWidth(step.code) } else { 1 }
+			if step.len <= 0 {
+				break
+			}
+			let cw = if step.valid {
+				CharDisplayWidth(step.code)
+			} else {
+				1
+			}
 			if cw == 0 {
 				i += step.len
 			} else if cw == 2 {
-				if col + 2 > maxWidth || cx + 1 >= w { break }
+				if col + 2 > maxWidth || cx + 1 >= w {
+					break
+				}
 				if cx >= 0 {
 					let s = String.FromBytes(bytes[i..i + step.len])
 					(*st).cells.Set(rowBase + cx, Cell{ ch: s; style: style })
@@ -328,7 +352,11 @@ def ScreenBuffer {
 				i += step.len
 			} else {
 				if cx >= 0 {
-					let s = if step.valid { String.FromBytes(bytes[i..i + step.len]) } else { "?" }
+					let s = if step.valid {
+						String.FromBytes(bytes[i..i + step.len])
+					} else {
+						"?"
+					}
 					(*st).cells.Set(rowBase + cx, Cell{ ch: s; style: style })
 				}
 				col += 1
@@ -394,7 +422,11 @@ def ScreenBuffer {
 					} else {
 						out.Append(safe)
 						let step = DecodeUtf8At(safe.Bytes(), 0)
-						let cw = if step.valid { CharDisplayWidth(step.code) } else { 1 }
+						let cw = if step.valid {
+							CharDisplayWidth(step.code)
+						} else {
+							1
+						}
 						curX += if cw > 0 { cw } else { 1 }
 					}
 				}

@@ -162,15 +162,15 @@ fun TestParseInputFuzz500(t: ^testing.Test) {
 	let buf: List[U8] = []
 	for caseIdx < 500 {
 		buf.Clear()
-		seed = seed ^ seed << 13u64
-		seed = seed ^ seed >> 7u64
-		seed = seed ^ seed << 17u64
+		seed = seed ^ (seed << 13u64)
+		seed = seed ^ (seed >> 7u64)
+		seed = seed ^ (seed << 17u64)
 		let len = (seed % 64u64) as I64
 		var j: I64 = 0
 		for j < len {
-			seed = seed ^ seed << 13u64
-			seed = seed ^ seed >> 7u64
-			seed = seed ^ seed << 17u64
+			seed = seed ^ (seed << 13u64)
+			seed = seed ^ (seed >> 7u64)
+			seed = seed ^ (seed << 17u64)
 			let sel = (seed % 10u64) as I64
 			if sel == 0 {
 				buf.Push(0x1Bu8)

@@ -34,7 +34,9 @@ def Block {
 
 	/// Renders the block border and sanitized title onto `buf`.
 	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
-		if area.IsEmpty() { return }
+		if area.IsEmpty() {
+			return
+		}
 		match self.borderStyle {
 			.None => {
 				if self.title.Len() > 0 {
@@ -112,7 +114,9 @@ pub struct Paragraph {
 def Paragraph {
 	/// Renders the paragraph text inside `area`, respecting optional wrapping and control-char escaping.
 	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
-		if area.IsEmpty() { return }
+		if area.IsEmpty() {
+			return
+		}
 		let inner: Rect = match self.block {
 			.Some(b) => {
 				b.Render(buf, area)
@@ -120,8 +124,14 @@ def Paragraph {
 			}
 			.None => area
 		}
-		if inner.IsEmpty() { return }
-		let lines: List[String] = if self.wrap { WrapTextToWidth(self.text, inner.width) } else { WrapTextToWidth(self.text, 1000000) }
+		if inner.IsEmpty() {
+			return
+		}
+		let lines: List[String] = if self.wrap {
+			WrapTextToWidth(self.text, inner.width)
+		} else {
+			WrapTextToWidth(self.text, 1000000)
+		}
 		var row: I64 = 0
 		for row < inner.height && row < lines.Len() {
 			buf.WriteText(inner.x, inner.y + row, lines[row], self.style, inner.width)
@@ -144,7 +154,9 @@ pub struct ListWidget {
 def ListWidget {
 	/// Renders visible list items inside `area`, auto-scrolling so `selected` stays in view.
 	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
-		if area.IsEmpty() { return }
+		if area.IsEmpty() {
+			return
+		}
 		let inner: Rect = match self.block {
 			.Some(b) => {
 				b.Render(buf, area)
@@ -152,7 +164,9 @@ def ListWidget {
 			}
 			.None => area
 		}
-		if inner.IsEmpty() { return }
+		if inner.IsEmpty() {
+			return
+		}
 		let count = self.items.Len()
 		var start = if self.offset < 0 { 0 } else { self.offset }
 		if let .Some(sel) = self.selected {
@@ -173,13 +187,20 @@ def ListWidget {
 				.Some(s) => s == idx
 				.None => false
 			}
-			let rowStyle = if isSel { self.highlightStyle } else { self.style }
-			buf.FillRect(Rect{
-				x: inner.x
-				y: inner.y + row
-				width: inner.width
-				height: 1
-			}, Cell{ ch: " "; style: rowStyle })
+			let rowStyle = if isSel {
+				self.highlightStyle
+			} else {
+				self.style
+			}
+			buf.FillRect(
+				Rect{
+					x: inner.x
+					y: inner.y + row
+					width: inner.width
+					height: 1
+				},
+				Cell{ ch: " "; style: rowStyle },
+			)
 			if isSel && symW > 0 {
 				buf.WriteText(inner.x, inner.y + row, sym, rowStyle, inner.width)
 			}
@@ -208,7 +229,9 @@ def TextInput {
 	/// Inserts `ch` (sanitized) at the current cursor position and returns the updated `TextInput`.
 	pub fun InsertChar(self, ch: String) -> TextInput {
 		let clean = SanitizeText(ch)
-		if clean.Len() == 0 { return self }
+		if clean.Len() == 0 {
+			return self
+		}
 		let total = CharCount(self.value)
 		let cur = if self.cursor < 0 {
 			0
@@ -248,7 +271,9 @@ def TextInput {
 		} else {
 			self.cursor
 		}
-		if cur <= 0 { return self }
+		if cur <= 0 {
+			return self
+		}
 		let startB = CharIndexToByteOffset(self.value, cur - 1)
 		let endB = CharIndexToByteOffset(self.value, cur)
 		let bytes = self.value.Bytes()
@@ -280,7 +305,9 @@ def TextInput {
 		} else {
 			self.cursor
 		}
-		if cur >= total { return self }
+		if cur >= total {
+			return self
+		}
 		let startB = CharIndexToByteOffset(self.value, cur)
 		let endB = CharIndexToByteOffset(self.value, cur + 1)
 		let bytes = self.value.Bytes()
@@ -319,7 +346,11 @@ def TextInput {
 	/// Moves the cursor one character right.
 	pub fun MoveRight(self) -> TextInput {
 		let total = CharCount(self.value)
-		let next = if self.cursor < total { self.cursor + 1 } else { total }
+		let next = if self.cursor < total {
+			self.cursor + 1
+		} else {
+			total
+		}
 		TextInput{
 			value: self.value
 			cursor: next
@@ -359,7 +390,9 @@ def TextInput {
 
 	/// Renders the text input field with cursor highlight inside `area`.
 	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
-		if area.IsEmpty() { return }
+		if area.IsEmpty() {
+			return
+		}
 		let inner: Rect = match self.block {
 			.Some(b) => {
 				b.Render(buf, area)
@@ -367,13 +400,18 @@ def TextInput {
 			}
 			.None => area
 		}
-		if inner.IsEmpty() { return }
-		buf.FillRect(Rect{
-			x: inner.x
-			y: inner.y
-			width: inner.width
-			height: 1
-		}, Cell{ ch: " "; style: self.style })
+		if inner.IsEmpty() {
+			return
+		}
+		buf.FillRect(
+			Rect{
+				x: inner.x
+				y: inner.y
+				width: inner.width
+				height: 1
+			},
+			Cell{ ch: " "; style: self.style },
+		)
 		if self.value.Len() == 0 && self.placeholder.Len() > 0 {
 			buf.WriteText(inner.x, inner.y, self.placeholder, self.placeholderStyle, inner.width)
 			buf.SetCell(inner.x, inner.y, Cell{ ch: " "; style: self.cursorStyle })
@@ -408,7 +446,9 @@ pub struct Gauge {
 def Gauge {
 	/// Renders the progress bar and centered label inside `area`.
 	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
-		if area.IsEmpty() { return }
+		if area.IsEmpty() {
+			return
+		}
 		let inner: Rect = match self.block {
 			.Some(b) => {
 				b.Render(buf, area)
@@ -416,7 +456,9 @@ def Gauge {
 			}
 			.None => area
 		}
-		if inner.IsEmpty() { return }
+		if inner.IsEmpty() {
+			return
+		}
 		let r = if self.ratio < 0.0 {
 			0.0
 		} else if self.ratio > 1.0 {
@@ -430,19 +472,35 @@ def Gauge {
 		for y < inner.Bottom() {
 			var x: I64 = 0
 			for x < inner.width {
-				let st = if x < filledW { self.filledStyle } else { self.emptyStyle }
+				let st = if x < filledW {
+					self.filledStyle
+				} else {
+					self.emptyStyle
+				}
 				let glyph = if x < filledW { "█" } else { " " }
 				buf.SetCell(inner.x + x, y, Cell{ ch: glyph; style: st })
 				x += 1
 			}
 			y += 1
 		}
-		let lbl: String = if self.label.Len() > 0 { SanitizeText(self.label) } else { ((r * 100.0) as I64).ToString() + "%" }
+		let lbl: String = if self.label.Len() > 0 {
+			SanitizeText(self.label)
+		} else {
+			((r * 100.0) as I64).ToString() + "%"
+		}
 		let lblW = DisplayWidth(lbl)
-		let startX = inner.x + (if inner.width > lblW { (inner.width - lblW) / 2 } else { 0 })
+		let startX = inner.x + (if inner.width > lblW {
+			(inner.width - lblW) / 2
+		} else {
+			0
+		})
 		let lblStyle = CellStyle{
 			fg: .Rgb(255u8, 255u8, 255u8)
-			bg: if startX - inner.x < filledW { self.filledStyle.bg } else { self.emptyStyle.bg }
+			bg: if startX - inner.x < filledW {
+				self.filledStyle.bg
+			} else {
+				self.emptyStyle.bg
+			}
 			bold: true
 		}
 		buf.WriteText(startX, midY, lbl, lblStyle, inner.width)
@@ -462,7 +520,9 @@ pub struct Tabs {
 def Tabs {
 	/// Renders the tab bar inside `area`.
 	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
-		if area.IsEmpty() { return }
+		if area.IsEmpty() {
+			return
+		}
 		let inner: Rect = match self.block {
 			.Some(b) => {
 				b.Render(buf, area)
@@ -470,7 +530,9 @@ def Tabs {
 			}
 			.None => area
 		}
-		if inner.IsEmpty() { return }
+		if inner.IsEmpty() {
+			return
+		}
 		let div = SanitizeText(self.divider)
 		let divW = DisplayWidth(div)
 		var x = inner.x
@@ -479,15 +541,23 @@ def Tabs {
 		for i < self.titles.Len() && x < limit {
 			if i > 0 {
 				let rem = limit - x
-				if rem <= 0 { break }
+				if rem <= 0 {
+					break
+				}
 				buf.WriteText(x, inner.y, div, self.style, rem)
 				x += divW
-				if x >= limit { break }
+				if x >= limit {
+					break
+				}
 			}
 			let title = SanitizeText(self.titles[i])
 			let tw = DisplayWidth(title)
 			let rem = limit - x
-			let st = if i == self.selected { self.highlightStyle } else { self.style }
+			let st = if i == self.selected {
+				self.highlightStyle
+			} else {
+				self.style
+			}
 			buf.WriteText(x, inner.y, title, st, rem)
 			x += tw
 			i += 1

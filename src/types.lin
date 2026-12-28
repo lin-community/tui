@@ -47,11 +47,11 @@ def Color {
 			.Rgb(r, g, b) => {
 				let sb = StringBuilder.WithCapacity(7)
 				sb.AppendByte(b'#')
-				sb.AppendByte(HEX_DIGITS[(r >> 4u8 & 0x0Fu8) as I64])
+				sb.AppendByte(HEX_DIGITS[((r >> 4u8) & 0x0Fu8) as I64])
 				sb.AppendByte(HEX_DIGITS[(r & 0x0Fu8) as I64])
-				sb.AppendByte(HEX_DIGITS[(g >> 4u8 & 0x0Fu8) as I64])
+				sb.AppendByte(HEX_DIGITS[((g >> 4u8) & 0x0Fu8) as I64])
 				sb.AppendByte(HEX_DIGITS[(g & 0x0Fu8) as I64])
-				sb.AppendByte(HEX_DIGITS[(b >> 4u8 & 0x0Fu8) as I64])
+				sb.AppendByte(HEX_DIGITS[((b >> 4u8) & 0x0Fu8) as I64])
 				sb.AppendByte(HEX_DIGITS[(b & 0x0Fu8) as I64])
 				sb.Build()
 			}
@@ -76,12 +76,24 @@ pub struct CellStyle {
 /// Compares two `CellStyle` values without GC allocation.
 @NoGC
 pub fun StyleEq(a: CellStyle, b: CellStyle) -> Bool {
-	if a.bold != b.bold { return false }
-	if a.dim != b.dim { return false }
-	if a.italic != b.italic { return false }
-	if a.underline != b.underline { return false }
-	if a.reverse != b.reverse { return false }
-	if !ColorEq(a.fg, b.fg) { return false }
+	if a.bold != b.bold {
+		return false
+	}
+	if a.dim != b.dim {
+		return false
+	}
+	if a.italic != b.italic {
+		return false
+	}
+	if a.underline != b.underline {
+		return false
+	}
+	if a.reverse != b.reverse {
+		return false
+	}
+	if !ColorEq(a.fg, b.fg) {
+		return false
+	}
 	ColorEq(a.bg, b.bg)
 }
 
@@ -184,7 +196,9 @@ pub struct Cell {
 
 /// Compares two `Cell` values for exact equality.
 pub fun CellEq(a: Cell, b: Cell) -> Bool {
-	if !StyleEq(a.style, b.style) { return false }
+	if !StyleEq(a.style, b.style) {
+		return false
+	}
 	a.ch == b.ch
 }
 
@@ -220,7 +234,9 @@ def Rect: Eq {
 /// Distributes `total` cells across positive integer `ratios`, assigning remainder cells to leading segments.
 fun SplitLengths(total: I64, ratios: List[I64]) -> List[I64] {
 	let n = ratios.Len()
-	if n == 0 { return [] }
+	if n == 0 {
+		return []
+	}
 	let out = List[I64].WithCapacity(n)
 	if total <= 0 {
 		var i: I64 = 0
@@ -318,10 +334,20 @@ def Rect {
 	/// Returns a rectangle inset by `margin` cells on every side.
 	@NoGC
 	pub fun Inner(self, margin: I64) -> Rect {
-		if margin <= 0 { return self }
+		if margin <= 0 {
+			return self
+		}
 		let doubleM = margin * 2
-		let w = if self.width > doubleM { self.width - doubleM } else { 0 }
-		let h = if self.height > doubleM { self.height - doubleM } else { 0 }
+		let w = if self.width > doubleM {
+			self.width - doubleM
+		} else {
+			0
+		}
+		let h = if self.height > doubleM {
+			self.height - doubleM
+		} else {
+			0
+		}
 		Rect{
 			x: self.x + margin
 			y: self.y + margin
@@ -333,7 +359,9 @@ def Rect {
 	/// Splits this rectangle horizontally (left-to-right columns) according to `ratios`.
 	pub fun SplitHorizontal(self, ratios: List[I64]) -> List[Rect] {
 		let n = ratios.Len()
-		if n == 0 { return [] }
+		if n == 0 {
+			return []
+		}
 		let widths = SplitLengths(self.width, ratios)
 		let out = List[Rect].WithCapacity(n)
 		var curX = self.x
@@ -355,7 +383,9 @@ def Rect {
 	/// Splits this rectangle vertically (top-to-bottom rows) according to `ratios`.
 	pub fun SplitVertical(self, ratios: List[I64]) -> List[Rect] {
 		let n = ratios.Len()
-		if n == 0 { return [] }
+		if n == 0 {
+			return []
+		}
 		let heights = SplitLengths(self.height, ratios)
 		let out = List[Rect].WithCapacity(n)
 		var curY = self.y
