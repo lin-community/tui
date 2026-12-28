@@ -1,5 +1,104 @@
 //! Double-buffered 2D `ScreenBuffer` with `@NoGC` ANSI delta formatting helpers.
 
+/// Cached printable ASCII single-byte strings (`0x20..=0x7E`), avoiding per-cell heap allocation.
+const ASCII_CHARS: Slice[String] = [
+	" ",
+	"!",
+	"\"",
+	"#",
+	"$",
+	"%",
+	"&",
+	"'",
+	"(",
+	")",
+	"*",
+	"+",
+	",",
+	"-",
+	".",
+	"/",
+	"0",
+	"1",
+	"2",
+	"3",
+	"4",
+	"5",
+	"6",
+	"7",
+	"8",
+	"9",
+	":",
+	";",
+	"<",
+	"=",
+	">",
+	"?",
+	"@",
+	"A",
+	"B",
+	"C",
+	"D",
+	"E",
+	"F",
+	"G",
+	"H",
+	"I",
+	"J",
+	"K",
+	"L",
+	"M",
+	"N",
+	"O",
+	"P",
+	"Q",
+	"R",
+	"S",
+	"T",
+	"U",
+	"V",
+	"W",
+	"X",
+	"Y",
+	"Z",
+	"[",
+	"\\",
+	"]",
+	"^",
+	"_",
+	"`",
+	"a",
+	"b",
+	"c",
+	"d",
+	"e",
+	"f",
+	"g",
+	"h",
+	"i",
+	"j",
+	"k",
+	"l",
+	"m",
+	"n",
+	"o",
+	"p",
+	"q",
+	"r",
+	"s",
+	"t",
+	"u",
+	"v",
+	"w",
+	"x",
+	"y",
+	"z",
+	"{",
+	"|",
+	"}",
+	"~",
+]
+
 struct ScreenBufferState {
 	width: I64
 	height: I64
@@ -353,7 +452,11 @@ def ScreenBuffer {
 			} else {
 				if cx >= 0 {
 					let s = if step.valid {
-						String.FromBytes(bytes[i..i + step.len])
+						if step.len == 1 && bytes[i] >= 0x20u8 && bytes[i] <= 0x7Eu8 {
+							ASCII_CHARS[(bytes[i] - 0x20u8) as I64]
+						} else {
+							String.FromBytes(bytes[i..i + step.len])
+						}
 					} else {
 						"?"
 					}
@@ -367,7 +470,7 @@ def ScreenBuffer {
 
 	/// Renders minimal ANSI escape sequences needed to update a terminal from `prev` to `self`.
 	pub fun DiffAnsi(self, prev: ScreenBuffer, noColor: Bool) -> String {
-		var sb = StringBuilder.New()
+		var sb = StringBuilder.WithCapacity(256)
 		self.DiffAnsiInto(prev, noColor, var sb)
 		sb.Build()
 	}
