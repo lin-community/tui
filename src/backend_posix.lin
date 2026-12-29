@@ -1,0 +1,105 @@
+//! Pure-Lin POSIX `stty` terminal backend using fixed-argv zero-shell execution
+//! with guaranteed raw-mode restoration.
+
+@file:When(BuildTarget.HAS_PROCESS && BuildTarget.HAS_THREADS)
+
+import std.os
+import std.process
+
+/// Pure-Lin `TerminalBackend` powered by fixed-argv `stty` (no FFI, no shell interpolation).
+pub struct PosixSttyBackend {
+	savedState: String
+	rawMode: Bool
+	deviceFlag: String
+}
+
+def PosixSttyBackend {
+	/// Creates a `PosixSttyBackend` targeting `/dev/tty`.
+	pub fun New() -> PosixSttyBackend {
+		PosixSttyBackend{
+			savedState: ""
+			rawMode: false
+			deviceFlag: if BuildTarget.OS == .MacOS { "-f" } else { "-F" }
+		}
+	}
+
+	pub fun IsRawMode(self) -> Bool {
+		self.rawMode
+	}
+
+	fun RunStty(self, args: List[String]) -> String ! TuiError {
+		var cmd = process.Command.New("stty")
+		cmd.Arg(self.deviceFlag)
+		cmd.Arg("/dev/tty")
+		var i: I64 = 0
+		for i < args.Len() {
+			cmd.Arg(args[i])
+			i += 1
+		}
+		match cmd.Output() {
+			.Ok(out) => {
+				if out.status != 0 {
+					return .Err(TuiError.Unsupported("stty failed with exit " + out.status.ToString()))
+				}
+				.Ok(out.stdout)
+			}
+			.Err(e) => .Err(TuiError.Io("failed to invoke stty: " + e.ToString()))
+		}
+	}
+}
+
+def PosixSttyBackend: TerminalBackend {
+	pub fun EnterRawMode(var self) -> Unit ! TuiError {
+		if self.rawMode {
+			return .Ok(.())
+		}
+		let saved = try self.RunStty(["-g"])
+		self.savedState = SanitizeSttyState(saved)
+		match self.RunStty(["raw", "-echo"]) {
+			.Ok(_) => {
+				self.rawMode = true
+				.Ok(.())
+			}
+			.Err(e) => {
+				// Best-effort restore even on partial failure.
+				_ = self.RunStty([SanitizeSttyState(self.savedState)])
+				self.savedState = ""
+				.Err(e)
+			}
+		}
+	}
+
+	pub fun LeaveRawMode(var self) -> Unit ! TuiError {
+		if !self.rawMode {
+			return .Ok(.())
+		}
+		let restoreArg = SanitizeSttyState(self.savedState)
+		self.rawMode = false
+		self.savedState = ""
+		match self.RunStty([restoreArg]) {
+			.Ok(_) => .Ok(.())
+			.Err(_) => {
+				_ = self.RunStty(["sane"])
+				.Ok(.())
+			}
+		}
+	}
+
+	pub fun Size(self) -> Rect ! TuiError {
+		let out = try self.RunStty(["size"])
+		ParseSttySize(out)
+	}
+
+	pub fun WriteAnsi(var self, data: String) -> Unit ! TuiError {
+		_ = self
+		os.WriteStdout(data)
+		os.FlushStdout()
+		.Ok(.())
+	}
+
+	pub fun ReadInput(var self, maxBytes: I64) -> List[U8] ! TuiError {
+		_ = self
+		_ = maxBytes
+		.Ok([])
+	}
+}

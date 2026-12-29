@@ -1,0 +1,253 @@
+//! `TerminalBackend` DIP trait, pure-Lin `MemoryBackend` for headless/WASM testing,
+//! and responsive `ResizeTracker`.
+
+/// Full-lifecycle terminal backend interface supporting raw mode, sizing, ANSI output,
+/// and non-blocking/bounded input reading.
+pub trait TerminalBackend {
+	fun EnterRawMode(var self) -> Unit ! TuiError
+	fun LeaveRawMode(var self) -> Unit ! TuiError
+	fun Size(self) -> Rect ! TuiError
+	fun WriteAnsi(var self, data: String) -> Unit ! TuiError
+	fun ReadInput(var self, maxBytes: I64) -> List[U8] ! TuiError
+}
+
+/// In-memory `TerminalBackend` for headless CI, unit tests, and WebAssembly targets.
+pub struct MemoryBackend {
+	width: I64
+	height: I64
+	rawMode: Bool
+	closed: Bool
+	output: StringBuilder
+	inputQueue: List[U8]
+	inputPos: I64
+	enterCount: I64
+	leaveCount: I64
+}
+
+def MemoryBackend {
+	/// Creates a new `MemoryBackend` with validated terminal dimensions.
+	pub fun New(width: I64, height: I64) -> MemoryBackend ! TuiError {
+		_ = try ValidateDimensions(width, height, TuiLimits.Default())
+		.Ok(MemoryBackend{
+			width: width
+			height: height
+			rawMode: false
+			closed: false
+			output: StringBuilder.New()
+			inputQueue: []
+			inputPos: 0
+			enterCount: 0
+			leaveCount: 0
+		})
+	}
+
+	pub fun IsRawMode(self) -> Bool {
+		self.rawMode
+	}
+
+	pub fun EnterCount(self) -> I64 {
+		self.enterCount
+	}
+
+	pub fun LeaveCount(self) -> I64 {
+		self.leaveCount
+	}
+
+	pub fun Output(self) -> String {
+		self.output.Build()
+	}
+
+	pub fun ClearOutput(var self) {
+		self.output.Clear()
+	}
+
+	/// Queues raw terminal input bytes to be consumed by `ReadInput`.
+	pub fun PushInput(var self, data: Slice[U8]) {
+		self.inputQueue.AppendSlice(data)
+	}
+
+	/// Updates simulated terminal dimensions.
+	pub fun Resize(var self, width: I64, height: I64) -> Unit ! TuiError {
+		_ = try ValidateDimensions(width, height, TuiLimits.Default())
+		self.width = width
+		self.height = height
+		.Ok(.())
+	}
+
+	/// Closes the backend; subsequent calls fail with `.Closed`.
+	pub fun Close(var self) {
+		if self.rawMode {
+			self.rawMode = false
+			self.leaveCount += 1
+		}
+		self.closed = true
+	}
+}
+
+def MemoryBackend: TerminalBackend {
+	pub fun EnterRawMode(var self) -> Unit ! TuiError {
+		if self.closed {
+			return .Err(TuiError.Closed("memory backend is closed"))
+		}
+		if !self.rawMode {
+			self.rawMode = true
+			self.enterCount += 1
+		}
+		.Ok(.())
+	}
+
+	pub fun LeaveRawMode(var self) -> Unit ! TuiError {
+		if self.rawMode {
+			self.rawMode = false
+			self.leaveCount += 1
+		}
+		.Ok(.())
+	}
+
+	pub fun Size(self) -> Rect ! TuiError {
+		if self.closed {
+			return .Err(TuiError.Closed("memory backend is closed"))
+		}
+		.Ok(Rect.New(0, 0, self.width, self.height))
+	}
+
+	pub fun WriteAnsi(var self, data: String) -> Unit ! TuiError {
+		if self.closed {
+			return .Err(TuiError.Closed("memory backend is closed"))
+		}
+		self.output.Append(data)
+		.Ok(.())
+	}
+
+	pub fun ReadInput(var self, maxBytes: I64) -> List[U8] ! TuiError {
+		if self.closed {
+			return .Err(TuiError.Closed("memory backend is closed"))
+		}
+		let cap = if maxBytes > 0 { maxBytes } else { 0 }
+		let avail = self.inputQueue.Len() - self.inputPos
+		let take = if avail < cap { avail } else { cap }
+		let out = List[U8].WithCapacity(take)
+		if take > 0 {
+			out.AppendSlice(self.inputQueue.AsSlice()[self.inputPos..self.inputPos + take])
+			self.inputPos += take
+			if self.inputPos >= self.inputQueue.Len() {
+				self.inputQueue.Clear()
+				self.inputPos = 0
+			}
+		}
+		.Ok(out)
+	}
+}
+
+/// Detects terminal resize transitions deterministically across frames.
+pub struct ResizeTracker {
+	lastWidth: I64
+	lastHeight: I64
+	initialized: Bool
+}
+
+def ResizeTracker {
+	pub fun New() -> ResizeTracker {
+		ResizeTracker{ lastWidth: 0; lastHeight: 0; initialized: false }
+	}
+
+	pub fun WithInitial(width: I64, height: I64) -> ResizeTracker {
+		ResizeTracker{ lastWidth: width; lastHeight: height; initialized: true }
+	}
+
+	pub fun Current(self) -> Rect {
+		Rect.New(0, 0, self.lastWidth, self.lastHeight)
+	}
+
+	/// Records `rect` and returns `.Some(rect)` whenever dimensions differ from the prior snapshot.
+	pub fun Check(var self, rect: Rect) -> ?Rect {
+		if !self.initialized {
+			self.lastWidth = rect.width
+			self.lastHeight = rect.height
+			self.initialized = true
+			return .Some(rect)
+		}
+		if rect.width != self.lastWidth || rect.height != self.lastHeight {
+			self.lastWidth = rect.width
+			self.lastHeight = rect.height
+			return .Some(rect)
+		}
+		.None
+	}
+
+	/// Queries `backend.Size()` and emits `.Some(newRect)` only when dimensions changed.
+	pub fun Poll[B](var self, backend: B) -> ?Rect ! TuiError where B: TerminalBackend {
+		let rect = try backend.Size()
+		.Ok(self.Check(rect))
+	}
+}
+
+/// Parses POSIX `stty size` output (`"<rows> <cols>\n"`) into a validated `Rect`.
+/// Exposed cleanly across all targets for deterministic unit testing.
+pub fun ParseSttySize(raw: String) -> Rect ! TuiError {
+	let n = raw.Len()
+	var i: I64 = 0
+	for i < n &&
+			(raw.ByteAt(i) == b' ' || raw.ByteAt(i) == b'\t' || raw.ByteAt(i) == b'\r' || raw.ByteAt(i) == b'\n') {
+		i += 1
+	}
+	var rows: I64 = 0
+	var hasRows = false
+	for i < n && raw.ByteAt(i) >= b'0' && raw.ByteAt(i) <= b'9' {
+		hasRows = true
+		let d = (raw.ByteAt(i) - b'0') as I64
+		if rows > 100000 {
+			return .Err(TuiError.LimitExceeded("stty rows overflow"))
+		}
+		rows = rows * 10 + d
+		i += 1
+	}
+	for i < n && (raw.ByteAt(i) == b' ' || raw.ByteAt(i) == b'\t') {
+		i += 1
+	}
+	var cols: I64 = 0
+	var hasCols = false
+	for i < n && raw.ByteAt(i) >= b'0' && raw.ByteAt(i) <= b'9' {
+		hasCols = true
+		let d = (raw.ByteAt(i) - b'0') as I64
+		if cols > 100000 {
+			return .Err(TuiError.LimitExceeded("stty cols overflow"))
+		}
+		cols = cols * 10 + d
+		i += 1
+	}
+	if !hasRows || !hasCols || rows <= 0 || cols <= 0 {
+		return .Err(TuiError.InvalidSize("malformed stty size output"))
+	}
+	_ = try ValidateDimensions(cols, rows, TuiLimits.Default())
+	.Ok(Rect.New(0, 0, cols, rows))
+}
+
+/// Validates a saved `stty -g` token string (rejects empty/control bytes/whitespace).
+pub fun SanitizeSttyState(state: String) -> String {
+	let n = state.Len()
+	var a: I64 = 0
+	var b = n
+	for a < b &&
+			(state.ByteAt(a) == b' ' || state.ByteAt(a) == b'\t' || state.ByteAt(a) == b'\r' || state.ByteAt(a) == b'\n') {
+		a += 1
+	}
+	for b > a &&
+			(state.ByteAt(b - 1) == b' ' || state.ByteAt(b - 1) == b'\t' ||
+			state.ByteAt(b - 1) == b'\r' || state.ByteAt(b - 1) == b'\n') {
+		b -= 1
+	}
+	let trimmed = state.Slice(a, b)
+	if trimmed.Len() == 0 {
+		return "sane"
+	}
+	var i: I64 = 0
+	for i < trimmed.Len() {
+		let ch = trimmed.ByteAt(i)
+		if ch <= 0x20u8 || ch == 0x7Fu8 {
+			return "sane"
+		}
+		i += 1
+	}
+	trimmed
+}

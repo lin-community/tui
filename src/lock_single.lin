@@ -1,0 +1,17 @@
+//! No-op lock implementation for single-threaded targets (e.g. `wasm32-wasi`, `js-none`).
+
+@file:When(!BuildTarget.HAS_THREADS)
+
+struct TuiLock {}
+
+fun NewLock() -> TuiLock {
+	TuiLock{}
+}
+
+fun AcquireLock(lock: TuiLock) {
+	_ = lock
+}
+
+fun ReleaseLock(lock: TuiLock) {
+	_ = lock
+}

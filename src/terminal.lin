@@ -19,7 +19,7 @@ struct MockTerminalState {
 /// Thread-safe in-memory terminal recording ANSI output frames for headless tests.
 pub struct MockTerminal {
 	state: ^MockTerminalState
-	lock: Channel[Bool]
+	lock: TuiLock
 }
 
 def MockTerminal {

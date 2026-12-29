@@ -1,0 +1,126 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestTerminalBackendMemoryAndResizeTracker(t: ^testing.Test) {
+	var backend = match MemoryBackend.New(80, 24) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("MemoryBackend.New: " + e.ToString())
+			return
+		}
+	}
+	_ = t.AssertOk(backend.EnterRawMode())
+	t.Assert(backend.IsRawMode(), "raw mode entered")
+	t.Assert(backend.EnterCount() == 1, "enter count 1")
+
+	_ = t.AssertOk(backend.WriteAnsi("\x1B[2Jhello"))
+	t.Assert(backend.Output() == "\x1B[2Jhello", "ansi output recorded")
+
+	backend.PushInput(b"abc123")
+	let got = match backend.ReadInput(4) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(String.FromBytes(got.AsSlice()) == "abcd".Slice(0, 3) + "1", "read 4 bytes")
+
+	var tracker = ResizeTracker.WithInitial(80, 24)
+	match tracker.Poll(backend) {
+		.Ok(opt) => t.Assert(opt == .None, "no resize initially")
+		.Err(e) => t.Fail(e.ToString())
+	}
+	_ = t.AssertOk(backend.Resize(120, 40))
+	match tracker.Poll(backend) {
+		.Ok(opt) => match opt {
+			.Some(r) => t.Assert(r.width == 120 && r.height == 40, "resize detected 120x40")
+			.None => t.Fail("expected resize event")
+		}
+		.Err(e) => t.Fail(e.ToString())
+	}
+
+	_ = t.AssertOk(backend.LeaveRawMode())
+	t.Assert(!backend.IsRawMode(), "raw mode left")
+	backend.Close()
+	_ = t.AssertErr(backend.WriteAnsi("after close"))
+
+	// Pure-Lin stty helpers.
+	let sz = match ParseSttySize("42 132\n") {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("ParseSttySize: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(sz.width == 132 && sz.height == 42, "stty rows=42 cols=132")
+	_ = t.AssertErr(ParseSttySize("invalid"))
+	t.Assert(SanitizeSttyState("bad state; rm -rf\n") == "sane", "sanitize rejects spaces/injection")
+	t.Assert(SanitizeSttyState("gfmt1:cflag=4b00\n") == "gfmt1:cflag=4b00", "valid stty -g preserved")
+}
+
+@Test
+fun TestScrollTableModalAndSplitPaneWidgets(t: ^testing.Test) {
+	let buf = match ScreenBuffer.New(40, 12) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+
+	// 1. ScrollTable vertical & horizontal scrolling + scrollbar.
+	let rows: List[List[String]] = []
+	var i: I64 = 0
+	for i < 10 {
+		rows.Push(["c0_" + i.ToString(), "c1_" + i.ToString(), "c2_" + i.ToString()])
+		i += 1
+	}
+	var tbl = ScrollTable{ headers: ["Col0", "Col1", "Col2"]; rows: rows; widths: [10, 10, 10] }
+	tbl.ScrollToBottom(4)
+	t.Assert(tbl.selected == 9, "selected clamped to last row")
+	t.Assert(tbl.vOffset == 6, "vOffset shows rows 6..9")
+	tbl.ScrollRight(1)
+	tbl.Render(buf, Rect.New(0, 0, 30, 5))
+	match buf.GetCell(29, 1) {
+		.Some(cell) => t.Assert(cell.ch == "│" || cell.ch == "┃", "scrollbar drawn on right edge")
+		.None => t.Fail("missing scrollbar cell at (29, 1)")
+	}
+
+	// 2. ModalDialog centering & button focus cycling.
+	var modal = ModalDialog{
+		title: "Confirm"
+		bodyLines: ["Proceed with action?"]
+		buttons: ["Yes", "No"]
+		width: 28
+		height: 7
+	}
+	let bounds = modal.Bounds(Rect.New(0, 0, 40, 12))
+	t.Assert(bounds.x == 6 && bounds.y == 2 && bounds.width == 28 && bounds.height == 7, "modal centered")
+	modal.FocusNext()
+	t.Assert(modal.focusedButton == 1, "FocusNext -> 1")
+	modal.FocusNext()
+	t.Assert(modal.focusedButton == 0, "FocusNext wraps -> 0")
+	modal.FocusPrev()
+	t.Assert(modal.focusedButton == 1, "FocusPrev wraps -> 1")
+	modal.Render(buf, Rect.New(0, 0, 40, 12))
+
+	// 3. SplitPane horizontal/vertical layout & min-size clamping.
+	var sp = SplitPane{
+		orientation: .Horizontal
+		splitPercent: 10
+		minFirst: 8
+		minSecond: 8
+		showDivider: true
+	}
+	let lay = sp.RenderDivider(buf, Rect.New(0, 0, 41, 10))
+	t.Assert(lay.first.width == 8, "minFirst clamped to 8")
+	t.Assert(lay.divider.width == 1 && lay.divider.x == 8, "divider at x=8")
+	t.Assert(lay.second.width == 32 && lay.second.x == 9, "second pane fills remainder")
+	sp.ResizeBy(150)
+	t.Assert(sp.splitPercent == 99, "splitPercent clamped <= 99")
+	let lay2 = sp.ComputeLayout(Rect.New(0, 0, 41, 10))
+	t.Assert(lay2.second.width == 8, "minSecond clamped to 8")
+}
