@@ -1,5 +1,7 @@
 //! UTF-8 decoding, CJK display width calculation, text wrapping, and control-character sanitization.
 
+import core.simd
+
 /// Result of decoding one UTF-8 sequence starting at a byte offset.
 struct Utf8Step {
 	code: U32
@@ -178,7 +180,26 @@ pub fun DisplayWidth(s: String) -> I64 {
 	let n = bytes.Len()
 	var i: I64 = 0
 	var width: I64 = 0
+	if n >= 16 {
+		let lo = simd.U8x16.Splat(0x20u8)
+		let hi = simd.U8x16.Splat(0x7Eu8)
+		for i + 16 <= n {
+			let v = simd.U8x16.LoadSlice(bytes, i)
+			if v.Min(lo).EqMask(lo) == 0xFFFFu32 && v.Max(hi).EqMask(hi) == 0xFFFFu32 {
+				width += 16
+				i += 16
+			} else {
+				break
+			}
+		}
+	}
 	for i < n {
+		let b = bytes[i]
+		if b >= 0x20u8 && b <= 0x7Eu8 {
+			width += 1
+			i += 1
+			continue
+		}
 		let step = DecodeUtf8At(bytes, i)
 		if step.len <= 0 {
 			break
@@ -202,6 +223,18 @@ pub fun SanitizeText(s: String) -> String {
 	let n = bytes.Len()
 	var hasCtrl = false
 	var i: I64 = 0
+	if n >= 16 {
+		let lo = simd.U8x16.Splat(0x20u8)
+		let hi = simd.U8x16.Splat(0x7Eu8)
+		for i + 16 <= n {
+			let v = simd.U8x16.LoadSlice(bytes, i)
+			if v.Min(lo).EqMask(lo) == 0xFFFFu32 && v.Max(hi).EqMask(hi) == 0xFFFFu32 {
+				i += 16
+			} else {
+				break
+			}
+		}
+	}
 	for i < n {
 		let b = bytes[i]
 		if b < 0x20u8 || b == 0x7Fu8 ||

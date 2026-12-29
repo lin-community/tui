@@ -241,8 +241,7 @@ fun DecodeCtrlByte(b: U8, alt: Bool) -> ?KeyEvent {
 		return .Some(KeyEvent{ code: .Backspace; alt: alt })
 	}
 	if b >= 0x01u8 && b <= 0x1Au8 {
-		let letter: Array[U8, 1] = [b'a' as U8 + (b - 1u8)]
-		let s = String.FromBytes(letter.AsSlice())
+		let s = ASCII_CHARS[(b'a' - 0x20u8 + (b - 1u8)) as I64]
 		return .Some(KeyEvent{ code: .Char(s); ctrl: true; alt: alt })
 	}
 	if b == 0x00u8 {
@@ -267,7 +266,8 @@ pub fun ParseInputEventsWithLimits(data: Slice[U8], limits: TuiLimits) -> List[I
 	if n > limits.maxInputBytes {
 		return .Err(TuiError.LimitExceeded("input byte length exceeds maxInputBytes"))
 	}
-	let events: List[InputEvent] = []
+	let cap = if n < 16 { n } else { 16 }
+	let events = List[InputEvent].WithCapacity(cap)
 	var i: I64 = 0
 	for i < n {
 		let b = data[i]
@@ -379,6 +379,9 @@ pub fun ParseInputEventsWithLimits(data: Slice[U8], limits: TuiLimits) -> List[I
 						events.Push(.Key(ke))
 					}
 					i += 2
+				} else if next >= 0x20u8 && next <= 0x7Eu8 {
+					events.Push(.Key(KeyEvent{ code: .Char(ASCII_CHARS[(next - 0x20u8) as I64]); alt: true }))
+					i += 2
 				} else {
 					let step = DecodeUtf8At(data, i + 1)
 					if step.valid && step.len > 0 {
@@ -390,6 +393,9 @@ pub fun ParseInputEventsWithLimits(data: Slice[U8], limits: TuiLimits) -> List[I
 					}
 				}
 			}
+		} else if b >= 0x20u8 && b <= 0x7Eu8 {
+			events.Push(.Key(KeyEvent{ code: .Char(ASCII_CHARS[(b - 0x20u8) as I64]) }))
+			i += 1
 		} else if b < 0x20u8 || b == 0x7Fu8 {
 			if b == 0x0Du8 && i + 1 < n && data[i + 1] == 0x0Au8 {
 				events.Push(.Key(KeyEvent{ code: .Enter }))

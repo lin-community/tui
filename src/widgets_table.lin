@@ -57,6 +57,59 @@ fun ResolveColumnWidths(t: TableWidget, colCount: I64, availWidth: I64) -> List[
 	SplitLengths(usable, ratios)
 }
 
+/// Computes up to 16 column widths into stack array `out` with zero heap allocations.
+fun ResolveColumnWidthsFixed(t: TableWidget, colCount: I64, availWidth: I64, var out: Array[I64, 16]) {
+	if colCount <= 0 || availWidth <= 0 {
+		return
+	}
+	let spacing = if t.columnSpacing > 0 {
+		t.columnSpacing
+	} else {
+		0
+	}
+	let totalSpacing = spacing * (colCount - 1)
+	let usable = if availWidth > totalSpacing {
+		availWidth - totalSpacing
+	} else {
+		0
+	}
+	if usable <= 0 {
+		return
+	}
+	let wLen = t.widths.Len()
+	var sum: I64 = 0
+	var i: I64 = 0
+	for i < colCount {
+		let r = if i < wLen && t.widths[i] > 0 {
+			t.widths[i]
+		} else {
+			1
+		}
+		sum += r
+		i += 1
+	}
+	var assigned: I64 = 0
+	i = 0
+	for i < colCount {
+		let r = if i < wLen && t.widths[i] > 0 {
+			t.widths[i]
+		} else {
+			1
+		}
+		let sz = usable * r / sum
+		out[i] = sz
+		assigned += sz
+		i += 1
+	}
+	var rem = usable - assigned
+	i = 0
+	for i < colCount && rem > 0 {
+		out[i] = out[i] + 1
+		rem -= 1
+		i += 1
+	}
+}
+
 def TableWidget {
 	/// Renders the table header and visible rows inside `area`.
 	pub fun Render(self, buf: ScreenBuffer, area: Rect) {
@@ -77,7 +130,13 @@ def TableWidget {
 		if colCount <= 0 {
 			return
 		}
-		let colWidths = ResolveColumnWidths(self, colCount, inner.width)
+		var fixedWidths = Array[I64, 16].Zero()
+		let colWidths: Slice[I64] = if colCount <= 16 {
+			ResolveColumnWidthsFixed(self, colCount, inner.width, var fixedWidths)
+			fixedWidths.AsSlice()[0..colCount]
+		} else {
+			ResolveColumnWidths(self, colCount, inner.width).AsSlice()
+		}
 		let spacing = if self.columnSpacing > 0 {
 			self.columnSpacing
 		} else {
@@ -86,7 +145,8 @@ def TableWidget {
 
 		var y = inner.y
 		var bodyHeight = inner.height
-		if self.headers.Len() > 0 {
+		let headerLen = self.headers.Len()
+		if headerLen > 0 {
 			buf.FillRect(
 				Rect{
 					x: inner.x
@@ -100,7 +160,7 @@ def TableWidget {
 			var c: I64 = 0
 			for c < colCount {
 				let cw = colWidths[c]
-				if c < self.headers.Len() && cw > 0 {
+				if c < headerLen && cw > 0 {
 					buf.WriteText(x, y, self.headers[c], self.headerStyle, cw)
 				}
 				x += cw + spacing
@@ -115,26 +175,26 @@ def TableWidget {
 
 		let rowCount = self.rows.Len()
 		var start = if self.offset < 0 { 0 } else { self.offset }
-		if let .Some(sel) = self.selected {
-			if sel >= 0 && sel < rowCount {
-				if sel < start {
-					start = sel
-				} else if sel >= start + bodyHeight {
-					start = sel - bodyHeight + 1
+		let selIdx: I64 = match self.selected {
+			.Some(sel) => {
+				if sel >= 0 && sel < rowCount {
+					if sel < start {
+						start = sel
+					} else if sel >= start + bodyHeight {
+						start = sel - bodyHeight + 1
+					}
 				}
+				sel
 			}
+			.None => -1
 		}
 
 		var r: I64 = 0
 		for r < bodyHeight && start + r < rowCount {
 			let idx = start + r
-			let isSel = match self.selected {
-				.Some(s) => s == idx
-				.None => false
-			}
-			let st = if isSel {
+			let st = if idx == selIdx {
 				self.highlightStyle
-			} else if idx % 2 == 1 {
+			} else if (idx & 1) == 1 {
 				self.zebraStyle
 			} else {
 				self.rowStyle
@@ -150,11 +210,12 @@ def TableWidget {
 				Cell{ ch: " "; style: st },
 			)
 			let cells = self.rows[idx]
+			let cellLen = cells.Len()
 			var x = inner.x
 			var c: I64 = 0
 			for c < colCount {
 				let cw = colWidths[c]
-				if c < cells.Len() && cw > 0 {
+				if c < cellLen && cw > 0 {
 					buf.WriteText(x, rowY, cells[c], st, cw)
 				}
 				x += cw + spacing

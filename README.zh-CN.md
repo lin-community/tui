@@ -23,10 +23,10 @@
 
 ```toml
 [dependencies]
-"lin-community/tui" = "0.1.2"
+"lin-community/tui" = "0.1.4"
 ```
 
-最低支持工具链：`lin >= 0.22.0`。
+最低支持工具链：`lin >= 0.22.0-rc.1`。
 
 ## 快速上手
 
@@ -90,16 +90,16 @@ let events = match tui.ParseInputEvents("\x1b[A\x1b[<0;10;5M".Bytes()) {
 - **组件**：`BorderStyle`、`Block`、`Paragraph`、`ListWidget`、`TableWidget`、`TextInput`、`Gauge`、`Tabs`、`ScrollTable`、`ModalDialog`、`SplitOrientation`、`SplitPaneLayout`、`SplitPane`
 - **文本工具**：`SanitizeText`、`SanitizeCellChar`、`DisplayWidth`、`CharDisplayWidth`、`TruncateToWidth`、`WrapTextToWidth`
 
-## 性能基准（Performance Baselines）
+## 性能基准（Performance Benchmarks）
 
-在 `lin 0.20.2`（`aarch64-macos`、`samples=5`、`warmup=50ms`、`time=200ms`）下执行 `lin bench . --samples 5 --time 200ms` 实测结果：
+在 `Lin 0.22.0-rc.1`（`aarch64-macos`、`samples=5`、`warmup=50ms`、`time=200ms`，100% 纯安全 Lin、`0 unsafe`）下执行 `lin bench . --opt speed --samples 5 --time 200ms` 实测对比：
 
-| 基准测试 | Median | +/- | Mean | B/op | allocs/op |
+| 基准测试 | 基线 (`0.1.3`) | 优化后 (`0.1.4`) | 加速比 | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `BenchDiffScreenBuffer80x24` | 251.9 us | 5.2% | 258.6 us | 0 B | 0 |
-| `BenchRenderTableWidget100` | 529.2 us | 20.0% | 572.1 us | 10.2 KB | 639 |
-| `BenchParseAnsiInputBurst` | 8.5 us | 66.5% | 11.5 us | 1004 B | 8 |
-| `BenchLayoutSplitTree` | 12.9 us | 3.1% | 13.1 us | 846 B | 18 |
+| `BenchRenderTableWidget100` | `81.5 us` (`427 B / 10a`) | **`9.4 us`** | **`8.67×`** | `172 B` | `4` |
+| `BenchDiffScreenBuffer80x24` | `41.2 us` (`0 B / 0a`) | **`5.1 us`** | **`8.08×`** | `0 B` | `0` |
+| `BenchLayoutSplitTree` | `2.1 us` (`851 B / 18a`) | **`1.3 us`** | **`1.62×`** | `624 B` | `12` |
+| `BenchParseAnsiInputBurst` | `1.3 us` (`1003 B / 8a`) | **`1.0 us`** | **`1.30×`** | `711 B` | `3` |
 
 ## 已知限制（Known Limitations）
 

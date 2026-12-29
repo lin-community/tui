@@ -44,59 +44,60 @@ def Block {
 				}
 			}
 			_ => {
-				let tl: String = match self.borderStyle {
-					.Rounded => "╭"
-					.Double => "╔"
-					_ => "┌"
+				let tlTag: U64 = match self.borderStyle {
+					.Rounded => PACK_BOX_BASE + 6u64
+					.Double => PACK_BOX_BASE + 12u64
+					_ => PACK_BOX_BASE + 2u64
 				}
-				let tr: String = match self.borderStyle {
-					.Rounded => "╮"
-					.Double => "╗"
-					_ => "┐"
+				let trTag: U64 = match self.borderStyle {
+					.Rounded => PACK_BOX_BASE + 7u64
+					.Double => PACK_BOX_BASE + 13u64
+					_ => PACK_BOX_BASE + 3u64
 				}
-				let bl: String = match self.borderStyle {
-					.Rounded => "╰"
-					.Double => "╚"
-					_ => "└"
+				let blTag: U64 = match self.borderStyle {
+					.Rounded => PACK_BOX_BASE + 8u64
+					.Double => PACK_BOX_BASE + 14u64
+					_ => PACK_BOX_BASE + 4u64
 				}
-				let br: String = match self.borderStyle {
-					.Rounded => "╯"
-					.Double => "╝"
-					_ => "┘"
+				let brTag: U64 = match self.borderStyle {
+					.Rounded => PACK_BOX_BASE + 9u64
+					.Double => PACK_BOX_BASE + 15u64
+					_ => PACK_BOX_BASE + 5u64
 				}
-				let hz: String = match self.borderStyle {
-					.Double => "═"
-					_ => "─"
+				let hzTag: U64 = match self.borderStyle {
+					.Double => PACK_BOX_BASE + 10u64
+					_ => PACK_BOX_BASE + 0u64
 				}
-				let vt: String = match self.borderStyle {
-					.Double => "║"
-					_ => "│"
+				let vtTag: U64 = match self.borderStyle {
+					.Double => PACK_BOX_BASE + 11u64
+					_ => PACK_BOX_BASE + 1u64
 				}
 				let x0 = area.x
 				let y0 = area.y
 				let x1 = area.Right() - 1
 				let y1 = area.Bottom() - 1
-				let bs = self.borderCellStyle
-				buf.SetCell(x0, y0, Cell{ ch: tl; style: bs })
-				buf.SetCell(x1, y0, Cell{ ch: tr; style: bs })
-				buf.SetCell(x0, y1, Cell{ ch: bl; style: bs })
-				buf.SetCell(x1, y1, Cell{ ch: br; style: bs })
+				let styleBits = PackStyle(self.borderCellStyle)
+				buf.SetPackedCell(x0, y0, styleBits | (tlTag << 57u64))
+				buf.SetPackedCell(x1, y0, styleBits | (trTag << 57u64))
+				buf.SetPackedCell(x0, y1, styleBits | (blTag << 57u64))
+				buf.SetPackedCell(x1, y1, styleBits | (brTag << 57u64))
+				let hzP = styleBits | (hzTag << 57u64)
+				let vtP = styleBits | (vtTag << 57u64)
 				var x = x0 + 1
 				for x < x1 {
-					buf.SetCell(x, y0, Cell{ ch: hz; style: bs })
-					buf.SetCell(x, y1, Cell{ ch: hz; style: bs })
+					buf.SetPackedCell(x, y0, hzP)
+					buf.SetPackedCell(x, y1, hzP)
 					x += 1
 				}
 				var y = y0 + 1
 				for y < y1 {
-					buf.SetCell(x0, y, Cell{ ch: vt; style: bs })
-					buf.SetCell(x1, y, Cell{ ch: vt; style: bs })
+					buf.SetPackedCell(x0, y, vtP)
+					buf.SetPackedCell(x1, y, vtP)
 					y += 1
 				}
 				if self.title.Len() > 0 && area.width > 4 {
 					let maxTitle = area.width - 4
-					let label = TruncateToWidth(self.title, maxTitle)
-					buf.WriteText(x0 + 2, y0, label, self.titleStyle, maxTitle)
+					buf.WriteText(x0 + 2, y0, self.title, self.titleStyle, maxTitle)
 				}
 			}
 		}

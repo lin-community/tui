@@ -135,3 +135,128 @@ fun TestPosixBackendShutdownSignalDefaults(t: ^testing.Test) {
 	_ = t.AssertOk(posix.LeaveRawMode())
 	t.Assert(!posix.IsRawMode(), "still not in raw mode after no-op leave")
 }
+
+@Test
+fun TestPackedCellStyleRoundTripBoxParityAndSimdText(t: ^testing.Test) {
+	// 1. Exhaustive lossless round-trip of PackStyle/UnpackStyle across Color variants & all 32 SGR flag combos.
+	let colors: List[Color] = [
+		.Default, .Ansi16(0u8), .Ansi16(15u8), .Index256(0u8), .Index256(255u8),
+		.Rgb(0u8, 0u8, 0u8), .Rgb(14u8, 165u8, 233u8), .Rgb(255u8, 255u8, 255u8),
+	]
+	var fi: I64 = 0
+	for fi < colors.Len() {
+		var bi: I64 = 0
+		for bi < colors.Len() {
+			var mask: I64 = 0
+			for mask < 32 {
+				let st = CellStyle{
+					fg: colors[fi]
+					bg: colors[bi]
+					bold: (mask & 1) != 0
+					dim: (mask & 2) != 0
+					italic: (mask & 4) != 0
+					underline: (mask & 8) != 0
+					reverse: (mask & 16) != 0
+				}
+				let packed = PackStyle(st)
+				let unpacked = UnpackStyle(packed)
+				t.Assert(StyleEq(st, unpacked), "PackStyle/UnpackStyle must be lossless")
+				mask += 1
+			}
+			bi += 1
+		}
+		fi += 1
+	}
+
+	// 2. Canonical box-drawing parity: Block.Render vs SetCell/WriteText produces empty ANSI diff.
+	let b1 = match ScreenBuffer.New(10, 4) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let b2 = match ScreenBuffer.New(10, 4) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let blk = Block{ title: ""; borderStyle: .Rounded }
+	let area = Rect.New(0, 0, 10, 4)
+	blk.Render(b1, area)
+	let bs = blk.borderCellStyle
+	b2.WriteText(0, 0, "╭────────╮", bs, 10)
+	b2.SetCell(0, 1, Cell{ ch: "│"; style: bs })
+	b2.SetCell(9, 1, Cell{ ch: "│"; style: bs })
+	b2.SetCell(0, 2, Cell{ ch: "│"; style: bs })
+	b2.SetCell(9, 2, Cell{ ch: "│"; style: bs })
+	b2.WriteText(0, 3, "╰────────╯", bs, 10)
+	t.Equal(b1.DiffAnsi(b2, false), "")
+	t.Equal(b1.DiffAnsi(b2, true), "")
+
+	// 3. WriteText ESC boundary clipping, C1 control chars, CJK wide chars, and Clear() reset.
+	b1.Clear()
+	b1.WriteText(0, 0, "ab\x1Bcd", CellStyle{}, 3) // ESC becomes "^[", clipped to "ab^" at maxWidth=3
+	match b1.GetCell(0, 0) {
+		.Some(c) => t.Equal(c.ch, "a")
+		.None => t.Fail("missing (0,0)")
+	}
+	match b1.GetCell(2, 0) {
+		.Some(c) => t.Equal(c.ch, "^")
+		.None => t.Fail("missing (2,0)")
+	}
+	match b1.GetCell(3, 0) {
+		.Some(c) => t.Equal(c.ch, " ")
+		.None => t.Fail("missing (3,0)")
+	}
+	b1.WriteText(0, 1, "中A", CellStyle{}, 10)
+	match b1.GetCell(0, 1) {
+		.Some(c) => t.Equal(c.ch, "中")
+		.None => t.Fail("missing wide CJK")
+	}
+	match b1.GetCell(1, 1) {
+		.Some(c) => t.Equal(c.ch, "")
+		.None => t.Fail("missing wide CJK continuation")
+	}
+	b1.Clear()
+	match b1.GetCell(0, 1) {
+		.Some(c) => t.Equal(c.ch, " ")
+		.None => t.Fail("Clear must reset extraChars cell to space")
+	}
+
+	// 4. SIMD 16-byte ASCII fast-path boundary tests for DisplayWidth & SanitizeText.
+	t.Equal(DisplayWidth("0123456789abcdef"), 16)
+	t.Equal(DisplayWidth("0123456789abcdef0123456789abcdef中"), 34)
+	t.Equal(SanitizeText("0123456789abcdef0123456789abcdef"), "0123456789abcdef0123456789abcdef")
+	t.Equal(SanitizeText("0123456789abcdef\x1B[31m"), "0123456789abcdef^[[31m")
+	t.Equal(SanitizeText("0123456789abcde"), "0123456789abcde?")
+
+	// 5. TableWidget > 16 columns fallback path.
+	let wideBuf = match ScreenBuffer.New(60, 4) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let hdrs: List[String] = []
+	let row0: List[String] = []
+	var c: I64 = 0
+	for c < 18 {
+		hdrs.Push("H")
+		row0.Push("v")
+		c += 1
+	}
+	let wideTbl = TableWidget{ headers: hdrs; rows: [row0]; columnSpacing: 1 }
+	wideTbl.Render(wideBuf, Rect.New(0, 0, 60, 4))
+	match wideBuf.GetCell(0, 0) {
+		.Some(cell) => t.Equal(cell.ch, "H")
+		.None => t.Fail("missing wide table header")
+	}
+	match wideBuf.GetCell(0, 1) {
+		.Some(cell) => t.Equal(cell.ch, "v")
+		.None => t.Fail("missing wide table row")
+	}
+}

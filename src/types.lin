@@ -31,6 +31,71 @@ pub fun ColorEq(a: Color, b: Color) -> Bool {
 	}
 }
 
+/// Losslessly packs a `Color` into 26 bits (`0..=0x3FFFFFF`).
+@NoGC
+fun PackColor(c: Color) -> U64 {
+	match c {
+		.Default => 0u64
+		.Ansi16(x) => (1u64 << 24u64) | (x as U64)
+		.Index256(x) => (2u64 << 24u64) | (x as U64)
+		.Rgb(r, g, b) => (3u64 << 24u64) | ((r as U64) << 16u64) | ((g as U64) << 8u64) | (b as U64)
+	}
+}
+
+/// Losslessly packs a `CellStyle` into the low 57 bits of a `U64` (`0` for default style).
+@NoGC
+fun PackStyle(s: CellStyle) -> U64 {
+	var bits = PackColor(s.fg) | (PackColor(s.bg) << 26u64)
+	if s.bold {
+		bits = bits | (1u64 << 52u64)
+	}
+	if s.dim {
+		bits = bits | (1u64 << 53u64)
+	}
+	if s.italic {
+		bits = bits | (1u64 << 54u64)
+	}
+	if s.underline {
+		bits = bits | (1u64 << 55u64)
+	}
+	if s.reverse {
+		bits = bits | (1u64 << 56u64)
+	}
+	bits
+}
+
+/// Unpacks a 26-bit encoded `Color`.
+@NoGC
+fun UnpackColor(bits: U64) -> Color {
+	let tag = (bits >> 24u64) & 3u64
+	if tag == 0u64 {
+		.Default
+	} else if tag == 1u64 {
+		.Ansi16((bits & 0xFFu64) as U8)
+	} else if tag == 2u64 {
+		.Index256((bits & 0xFFu64) as U8)
+	} else {
+		.Rgb(((bits >> 16u64) & 0xFFu64) as U8, ((bits >> 8u64) & 0xFFu64) as U8, (bits & 0xFFu64) as U8)
+	}
+}
+
+/// Unpacks a `CellStyle` from the low 57 bits of a `U64`.
+@NoGC
+fun UnpackStyle(bits: U64) -> CellStyle {
+	if (bits & (1u64 << 57u64) - 1u64) == 0u64 {
+		return CellStyle{}
+	}
+	CellStyle{
+		fg: UnpackColor(bits & 0x3FFFFFFu64)
+		bg: UnpackColor((bits >> 26u64) & 0x3FFFFFFu64)
+		bold: (bits & (1u64 << 52u64)) != 0u64
+		dim: (bits & (1u64 << 53u64)) != 0u64
+		italic: (bits & (1u64 << 54u64)) != 0u64
+		underline: (bits & (1u64 << 55u64)) != 0u64
+		reverse: (bits & (1u64 << 56u64)) != 0u64
+	}
+}
+
 def Color: Eq {
 	@NoGC
 	pub fun Eq(self, other: Color) -> Bool {
@@ -362,19 +427,83 @@ def Rect {
 		if n == 0 {
 			return []
 		}
-		let widths = SplitLengths(self.width, ratios)
 		let out = List[Rect].WithCapacity(n)
-		var curX = self.x
+		let total = self.width
+		if total <= 0 {
+			var i: I64 = 0
+			for i < n {
+				out.Push(Rect{
+					x: self.x
+					y: self.y
+					width: 0
+					height: self.height
+				})
+				i += 1
+			}
+			return out
+		}
+		var sum: I64 = 0
+		var posCount: I64 = 0
 		var i: I64 = 0
 		for i < n {
-			let w = widths[i]
+			let r = ratios[i]
+			if r > 0 {
+				sum += r
+				posCount += 1
+			}
+			i += 1
+		}
+		if sum <= 0 {
+			let base = total / n
+			var rem = total % n
+			var curX = self.x
+			i = 0
+			for i < n {
+				var sz = base
+				if rem > 0 {
+					sz += 1
+					rem -= 1
+				}
+				out.Push(Rect{
+					x: curX
+					y: self.y
+					width: sz
+					height: self.height
+				})
+				curX += sz
+				i += 1
+			}
+			return out
+		}
+		var assigned: I64 = 0
+		i = 0
+		for i < n {
+			let r = ratios[i]
+			if r > 0 {
+				assigned += total * r / sum
+			}
+			i += 1
+		}
+		var rem = total - assigned
+		var curX = self.x
+		i = 0
+		for i < n {
+			let r = ratios[i]
+			var sz: I64 = 0
+			if r > 0 {
+				sz = total * r / sum
+				if rem > 0 && posCount > 0 {
+					sz += 1
+					rem -= 1
+				}
+			}
 			out.Push(Rect{
 				x: curX
 				y: self.y
-				width: w
+				width: sz
 				height: self.height
 			})
-			curX += w
+			curX += sz
 			i += 1
 		}
 		out
@@ -386,19 +515,83 @@ def Rect {
 		if n == 0 {
 			return []
 		}
-		let heights = SplitLengths(self.height, ratios)
 		let out = List[Rect].WithCapacity(n)
-		var curY = self.y
+		let total = self.height
+		if total <= 0 {
+			var i: I64 = 0
+			for i < n {
+				out.Push(Rect{
+					x: self.x
+					y: self.y
+					width: self.width
+					height: 0
+				})
+				i += 1
+			}
+			return out
+		}
+		var sum: I64 = 0
+		var posCount: I64 = 0
 		var i: I64 = 0
 		for i < n {
-			let h = heights[i]
+			let r = ratios[i]
+			if r > 0 {
+				sum += r
+				posCount += 1
+			}
+			i += 1
+		}
+		if sum <= 0 {
+			let base = total / n
+			var rem = total % n
+			var curY = self.y
+			i = 0
+			for i < n {
+				var sz = base
+				if rem > 0 {
+					sz += 1
+					rem -= 1
+				}
+				out.Push(Rect{
+					x: self.x
+					y: curY
+					width: self.width
+					height: sz
+				})
+				curY += sz
+				i += 1
+			}
+			return out
+		}
+		var assigned: I64 = 0
+		i = 0
+		for i < n {
+			let r = ratios[i]
+			if r > 0 {
+				assigned += total * r / sum
+			}
+			i += 1
+		}
+		var rem = total - assigned
+		var curY = self.y
+		i = 0
+		for i < n {
+			let r = ratios[i]
+			var sz: I64 = 0
+			if r > 0 {
+				sz = total * r / sum
+				if rem > 0 && posCount > 0 {
+					sz += 1
+					rem -= 1
+				}
+			}
 			out.Push(Rect{
 				x: self.x
 				y: curY
 				width: self.width
-				height: h
+				height: sz
 			})
-			curY += h
+			curY += sz
 			i += 1
 		}
 		out
