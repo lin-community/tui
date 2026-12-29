@@ -1,5 +1,7 @@
 # tui
 
+English | [简体中文](README.zh-CN.md)
+
 Zero-dependency, 100% pure-Lin fullscreen terminal UI framework featuring a double-buffered `ScreenBuffer` with `@NoGC` ANSI delta formatting, a Sans-IO VT100/CSI/SS3/OSC/SGR-mouse input decoder, Elm-friendly state flow, built-in widgets with `Lin Cyan Editorial` defaults, and `NO_COLOR` support.
 
 ## Features
@@ -11,7 +13,9 @@ Zero-dependency, 100% pure-Lin fullscreen terminal UI framework featuring a doub
 - **Built-in widgets**: `Block` (`None`/`Plain`/`Rounded`/`Double`), `Paragraph`, `ListWidget`, `TableWidget`, `TextInput`, `Gauge`, and `Tabs`.
 - **Lin Cyan Editorial theme & `NO_COLOR`**: Ships with `#0EA5E9` / `#06B6D4` / `#10B981` / `#F59E0B` / `#F43F5E` / `#64748B` design tokens (`Theme.Default()`, `Theme.Dark()`, `Theme.Light()`, `Theme.NoColor()`), plus `EnvNoColor()` gated on `BuildTarget.HAS_PROCESS`.
 - **Control-character sanitization**: Escapes ASCII C0/DEL and C1 control bytes (`ESC` -> `^[`) inside titles, list items, table headers/cells, text input values, gauge labels, and tab labels to prevent terminal hijack attacks.
-- **Headless concurrency-safe testing**: `Terminal` trait (`Size`, `WriteAnsi`, `Flush`) and `MockTerminal` (boxed state + capacity-1 `Channel[Bool]` lock) make full TUI apps deterministically testable under `--race`.
+- **Headless concurrency-safe testing & pluggable backend**: `Terminal` trait (`Size`, `WriteAnsi`, `Flush`) and `MockTerminal` (with target-gated locking via `lock_threads.lin` / `lock_single.lin` for `--race` and `wasm32-wasi` compatibility) make full TUI apps deterministically testable.
+- **Terminal backend DIP layer (`src/backend.lin`, `src/backend_posix.lin`)**: `TerminalBackend` trait (`EnterRawMode`, `LeaveRawMode`, `Size`, `WriteAnsi`, `ReadInput`), in-memory `MemoryBackend`, `PosixSttyBackend` (using safe `stty` state handling via `SanitizeSttyState` and `ParseSttySize`), and `ResizeTracker`.
+- **Advanced widgets (`src/widgets_pro.lin`)**: `ScrollTable` (keyboard/page scrolling, horizontal scroll, clamping), `ModalDialog` (centered overlay with focus cycling), and `SplitPane` (`SplitOrientation`, `SplitPaneLayout`, `ComputeLayout`, `ResizeBy`, `RenderDivider`).
 
 ## Installation
 
@@ -19,10 +23,10 @@ Add `tui` to your `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/tui" = ">=0.1.0"
+"lin-community/tui" = "0.1.2"
 ```
 
-Minimum supported toolchain: `lin >= 0.20.0`.
+Minimum supported toolchain: `lin >= 0.22.0`.
 
 ## Quick Start
 
@@ -82,8 +86,8 @@ let events = match tui.ParseInputEvents("\x1b[A\x1b[<0;10;5M".Bytes()) {
 - **Theme Tokens**: `Theme`, `COLOR_PRIMARY`, `COLOR_ACCENT`, `COLOR_SUCCESS`, `COLOR_WARN`, `COLOR_ERROR`, `COLOR_MUTED`, `EnvNoColor`
 - **Buffers & Renderer**: `ScreenBuffer` (`New`, `NewWithLimits`, `Width`, `Height`, `Clear`, `SetCell`, `GetCell`, `WriteText`, `FillRect`, `DiffAnsi`, `DiffAnsiInto`, `Clone`), `FrameRenderer`
 - **Input Events**: `KeyCode`, `KeyEvent`, `MouseKind`, `MouseEvent`, `InputEvent`, `ParseInputEvents`, `ParseInputEventsWithLimits`
-- **Terminal**: `Terminal` trait (`Size`, `WriteAnsi`, `Flush`), `MockTerminal` (`New`, `Output`, `WriteCount`, `FlushCount`, `ClearOutput`, `Resize`, `Close`)
-- **Widgets**: `BorderStyle`, `Block`, `Paragraph`, `ListWidget`, `TableWidget`, `TextInput`, `Gauge`, `Tabs`
+- **Terminal & Backend**: `Terminal` trait (`Size`, `WriteAnsi`, `Flush`), `MockTerminal` (`New`, `Output`, `WriteCount`, `FlushCount`, `ClearOutput`, `Resize`, `Close`), `TerminalBackend` trait, `MemoryBackend`, `PosixSttyBackend`, `ResizeTracker`, `ParseSttySize`, `SanitizeSttyState`
+- **Widgets**: `BorderStyle`, `Block`, `Paragraph`, `ListWidget`, `TableWidget`, `TextInput`, `Gauge`, `Tabs`, `ScrollTable`, `ModalDialog`, `SplitOrientation`, `SplitPaneLayout`, `SplitPane`
 - **Text Utilities**: `SanitizeText`, `SanitizeCellChar`, `DisplayWidth`, `CharDisplayWidth`, `TruncateToWidth`, `WrapTextToWidth`
 
 ## Performance Baselines
@@ -99,7 +103,7 @@ Measured with `lin bench . --samples 5 --time 200ms` on `lin 0.20.2` (`aarch64-m
 
 ## Known Limitations
 
-- Because this package is strictly 100% pure Lin (zero `std.ffi` and zero subprocesses such as `stty`), it does not switch POSIX/Windows terminals into raw mode or query live TTY dimensions via `ioctl`/Win32 APIs. Applications running against a real interactive TTY should pair `tui` with a thin platform adapter implementing the `Terminal` trait.
+- `ScreenBuffer` and the core `Terminal` trait stay 100% pure Lin (zero `std.ffi`); `PosixSttyBackend` is an optional adapter using `stty` for POSIX raw mode and live dimension queries (`ParseSttySize`). Non-POSIX/single-threaded targets (such as `wasm32-wasi`) use `MemoryBackend` and `lock_single.lin`.
 - `ScreenBuffer.WriteText` handles East Asian Wide / Fullwidth CJK characters and common combining marks, but does not implement full Unicode grapheme-cluster segmentation (e.g., ZWJ emoji sequences).
 - `ParseInputEvents` handles SGR mouse reporting (`CSI < b ; x ; y M/m`); legacy X10/UTF-8 mouse modes are ignored safely.
 

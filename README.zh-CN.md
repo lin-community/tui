@@ -1,5 +1,7 @@
 # tui
 
+[English](README.md) | 简体中文
+
 零依赖、100% 纯 Lin 全屏终端 UI 框架，提供双缓冲 `ScreenBuffer` 与 `@NoGC` ANSI 差分渲染、Sans-IO VT100/CSI/SS3/OSC/SGR 鼠标输入解码、Elm 风格单向数据流、内置组件库以及 `Lin Cyan Editorial` 默认配色与 `NO_COLOR` 支持。
 
 ## 特性一览
@@ -11,7 +13,9 @@
 - **开箱即用组件库**：内置 `Block`（`None`/`Plain`/`Rounded`/`Double`）、`Paragraph`、`ListWidget`、`TableWidget`、`TextInput`、`Gauge` 与 `Tabs`。
 - **Lin Cyan Editorial 主题与 `NO_COLOR`**：默认采用 `#0EA5E9` / `#06B6D4` / `#10B981` / `#F59E0B` / `#F43F5E` / `#64748B` Design Tokens（`Theme.Default()`、`Theme.Dark()`、`Theme.Light()`、`Theme.NoColor()`），并提供受 `BuildTarget.HAS_PROCESS` 门控的 `EnvNoColor()`。
 - **控制字符注入防护**：对标题、列表项、表头与单元格、输入框文本、进度条标签及页签标题中的 ASCII C0/DEL 与 C1 控制字符统一转义（`ESC` -> `^[`），防止终端劫持。
-- **无头并发安全测试**：提供 `Terminal` trait（`Size`、`WriteAnsi`、`Flush`）与 `MockTerminal`（`^MockTerminalState` + 容量 1 `Channel[Bool]` 锁），在 `--race` 下可进行确定性全量验证。
+- **无头并发安全测试与可插拔后端**：提供 `Terminal` trait（`Size`、`WriteAnsi`、`Flush`）与 `MockTerminal`（通过 `lock_threads.lin` / `lock_single.lin` 按目标门控锁实现，同时兼容 `--race` 与 `wasm32-wasi`）。
+- **终端后端 DIP 抽象层（`src/backend.lin`、`src/backend_posix.lin`）**：`TerminalBackend` trait（`EnterRawMode`、`LeaveRawMode`、`Size`、`WriteAnsi`、`ReadInput`）、内存后端 `MemoryBackend`、`PosixSttyBackend`（基于 `SanitizeSttyState` 与 `ParseSttySize` 安全处理 POSIX `stty` 状态与尺寸）以及 `ResizeTracker`。
+- **进阶组件（`src/widgets_pro.lin`）**：`ScrollTable`（键盘/翻页滚动、横向滚动与边界夹紧）、`ModalDialog`（居中模态弹窗与焦点循环）及 `SplitPane`（`SplitOrientation`、`SplitPaneLayout`、`ComputeLayout`、`ResizeBy`、`RenderDivider`）。
 
 ## 安装
 
@@ -19,10 +23,10 @@
 
 ```toml
 [dependencies]
-"lin-community/tui" = ">=0.1.0"
+"lin-community/tui" = "0.1.2"
 ```
 
-最低支持工具链：`lin >= 0.20.0`。
+最低支持工具链：`lin >= 0.22.0`。
 
 ## 快速上手
 
@@ -82,8 +86,8 @@ let events = match tui.ParseInputEvents("\x1b[A\x1b[<0;10;5M".Bytes()) {
 - **主题 Tokens**：`Theme`、`COLOR_PRIMARY`、`COLOR_ACCENT`、`COLOR_SUCCESS`、`COLOR_WARN`、`COLOR_ERROR`、`COLOR_MUTED`、`EnvNoColor`
 - **双缓冲与渲染**：`ScreenBuffer`（`New`、`NewWithLimits`、`Width`、`Height`、`Clear`、`SetCell`、`GetCell`、`WriteText`、`FillRect`、`DiffAnsi`、`DiffAnsiInto`、`Clone`）、`FrameRenderer`
 - **输入事件**：`KeyCode`、`KeyEvent`、`MouseKind`、`MouseEvent`、`InputEvent`、`ParseInputEvents`、`ParseInputEventsWithLimits`
-- **终端抽象**：`Terminal` trait（`Size`、`WriteAnsi`、`Flush`）、`MockTerminal`（`New`、`Output`、`WriteCount`、`FlushCount`、`ClearOutput`、`Resize`、`Close`）
-- **组件**：`BorderStyle`、`Block`、`Paragraph`、`ListWidget`、`TableWidget`、`TextInput`、`Gauge`、`Tabs`
+- **终端与后端抽象**：`Terminal` trait（`Size`、`WriteAnsi`、`Flush`）、`MockTerminal`（`New`、`Output`、`WriteCount`、`FlushCount`、`ClearOutput`、`Resize`、`Close`）、`TerminalBackend` trait、`MemoryBackend`、`PosixSttyBackend`、`ResizeTracker`、`ParseSttySize`、`SanitizeSttyState`
+- **组件**：`BorderStyle`、`Block`、`Paragraph`、`ListWidget`、`TableWidget`、`TextInput`、`Gauge`、`Tabs`、`ScrollTable`、`ModalDialog`、`SplitOrientation`、`SplitPaneLayout`、`SplitPane`
 - **文本工具**：`SanitizeText`、`SanitizeCellChar`、`DisplayWidth`、`CharDisplayWidth`、`TruncateToWidth`、`WrapTextToWidth`
 
 ## 性能基准（Performance Baselines）
@@ -99,7 +103,7 @@ let events = match tui.ParseInputEvents("\x1b[A\x1b[<0;10;5M".Bytes()) {
 
 ## 已知限制（Known Limitations）
 
-- 为严格保持 100% 纯 Lin 边界（零 `std.ffi`、零 `stty` 子进程），本包不负责将真实交互终端切换到 raw 模式或调用 `ioctl`/Win32 API 获取实时 TTY 窗口尺寸。对接真实终端时，需由上层薄平台适配器实现 `Terminal` trait。
+- `ScreenBuffer` 与核心 `Terminal` trait 保持 100% 纯 Lin（零 `std.ffi`）；可选的 `PosixSttyBackend` 通过 `stty` 处理 POSIX 终端 raw 模式切换与尺寸查询（`ParseSttySize`）。非 POSIX 或单线程目标（如 `wasm32-wasi`）使用 `MemoryBackend` 与 `lock_single.lin`。
 - `ScreenBuffer.WriteText` 支持东亚宽字符/CJK 双宽字符与常见组合标记，但暂未实现完整 Unicode 字素簇（如 ZWJ emoji 序列）切分。
 - `ParseInputEvents` 支持 SGR 鼠标协议（`CSI < b ; x ; y M/m`）；旧版 X10 / UTF-8 鼠标报告将被安全忽略。
 
