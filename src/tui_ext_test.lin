@@ -124,3 +124,14 @@ fun TestScrollTableModalAndSplitPaneWidgets(t: ^testing.Test) {
 	let lay2 = sp.ComputeLayout(Rect.New(0, 0, 41, 10))
 	t.Assert(lay2.second.width == 8, "minSecond clamped to 8")
 }
+
+@When(BuildTarget.HAS_PROCESS && BuildTarget.HAS_THREADS)
+@Test
+fun TestPosixBackendShutdownSignalDefaults(t: ^testing.Test) {
+	var posix = PosixSttyBackend.New()
+	t.Assert(!posix.IsRawMode(), "initially not in raw mode")
+	t.Assert(posix.LastShutdownSignal() == .None, "no shutdown signal before entering raw mode")
+	// Leaving raw mode when not active is a safe no-op.
+	_ = t.AssertOk(posix.LeaveRawMode())
+	t.Assert(!posix.IsRawMode(), "still not in raw mode after no-op leave")
+}

@@ -1,16 +1,58 @@
 //! Pure-Lin POSIX `stty` terminal backend using fixed-argv zero-shell execution
-//! with guaranteed raw-mode restoration.
+//! with guaranteed raw-mode restoration on normal exit and `SIGINT`/`SIGTERM`.
 
 @file:When(BuildTarget.HAS_PROCESS && BuildTarget.HAS_THREADS)
 
+import core.atomic
 import std.os
 import std.process
 
+struct PosixSignalGuard {
+	active: ^atomic.Bool
+	stopCh: Channel[Bool]
+	sub: os.SignalSubscription
+	watcher: Task[Unit]
+	lastSignal: Mutex[?os.Signal]
+}
+
+fun RunSttyStatic(deviceFlag: String, args: List[String]) -> String ! TuiError {
+	var cmd = process.Command.New("stty")
+	cmd.Arg(deviceFlag)
+	cmd.Arg("/dev/tty")
+	var i: I64 = 0
+	for i < args.Len() {
+		cmd.Arg(args[i])
+		i += 1
+	}
+	match cmd.Output() {
+		.Ok(out) => {
+			if out.status != 0 {
+				return .Err(TuiError.Unsupported("stty failed with exit " + out.status.ToString()))
+			}
+			.Ok(out.stdout)
+		}
+		.Err(e) => .Err(TuiError.Io("failed to invoke stty: " + e.ToString()))
+	}
+}
+
+fun RestoreSttyStatic(deviceFlag: String, savedState: String) {
+	let restoreArg = SanitizeSttyState(savedState)
+	match RunSttyStatic(deviceFlag, [restoreArg]) {
+		.Ok(_) => {}
+		.Err(_) => {
+			_ = RunSttyStatic(deviceFlag, ["sane"])
+		}
+	}
+}
+
 /// Pure-Lin `TerminalBackend` powered by fixed-argv `stty` (no FFI, no shell interpolation).
+/// Automatically subscribes to `SIGINT`/`SIGTERM` via `std.os.ShutdownSignal` while raw mode
+/// is active so terminal settings are deterministically restored on interrupt or termination.
 pub struct PosixSttyBackend {
 	savedState: String
 	rawMode: Bool
 	deviceFlag: String
+	signalGuard: ?^PosixSignalGuard = .None
 }
 
 def PosixSttyBackend {
@@ -20,6 +62,7 @@ def PosixSttyBackend {
 			savedState: ""
 			rawMode: false
 			deviceFlag: if BuildTarget.OS == .MacOS { "-f" } else { "-F" }
+			signalGuard: .None
 		}
 	}
 
@@ -27,24 +70,16 @@ def PosixSttyBackend {
 		self.rawMode
 	}
 
+	/// Returns the shutdown signal received while raw mode was active, if any.
+	pub fun LastShutdownSignal(self) -> ?os.Signal {
+		match self.signalGuard {
+			.Some(g) => g.lastSignal.Get()
+			.None => .None
+		}
+	}
+
 	fun RunStty(self, args: List[String]) -> String ! TuiError {
-		var cmd = process.Command.New("stty")
-		cmd.Arg(self.deviceFlag)
-		cmd.Arg("/dev/tty")
-		var i: I64 = 0
-		for i < args.Len() {
-			cmd.Arg(args[i])
-			i += 1
-		}
-		match cmd.Output() {
-			.Ok(out) => {
-				if out.status != 0 {
-					return .Err(TuiError.Unsupported("stty failed with exit " + out.status.ToString()))
-				}
-				.Ok(out.stdout)
-			}
-			.Err(e) => .Err(TuiError.Io("failed to invoke stty: " + e.ToString()))
-		}
+		RunSttyStatic(self.deviceFlag, args)
 	}
 }
 
@@ -58,6 +93,37 @@ def PosixSttyBackend: TerminalBackend {
 		match self.RunStty(["raw", "-echo"]) {
 			.Ok(_) => {
 				self.rawMode = true
+				match os.ShutdownSignal() {
+					.Ok(sub) => {
+						let active = box atomic.Bool.New(true)
+						let stopCh = Channel[Bool].New(1)
+						let lastSig: Mutex[?os.Signal] = Mutex[?os.Signal].New(.None)
+						let devFlag = self.deviceFlag
+						let savedCopy = self.savedState
+						let sigCh = sub.ch
+						let watcher = spawn {
+							select {
+								let sig = <-sigCh {
+									if active.CompareExchange(true, false) {
+										RestoreSttyStatic(devFlag, savedCopy)
+									}
+									lastSig.Set(sig)
+								}
+								<-stopCh {}
+							}
+						}
+						self.signalGuard = .Some(box PosixSignalGuard{
+							active: active
+							stopCh: stopCh
+							sub: sub
+							watcher: watcher
+							lastSignal: lastSig
+						})
+					}
+					.Err(_) => {
+						self.signalGuard = .None
+					}
+				}
 				.Ok(.())
 			}
 			.Err(e) => {
@@ -76,6 +142,21 @@ def PosixSttyBackend: TerminalBackend {
 		let restoreArg = SanitizeSttyState(self.savedState)
 		self.rawMode = false
 		self.savedState = ""
+		var shouldRestore = true
+		match self.signalGuard {
+			.Some(g) => {
+				self.signalGuard = .None
+				shouldRestore = g.active.CompareExchange(true, false)
+				_ = g.stopCh.TrySend(true)
+				g.watcher.Join()
+				var sub = g.sub
+				sub.Close()
+			}
+			.None => {}
+		}
+		if !shouldRestore {
+			return .Ok(.())
+		}
 		match self.RunStty([restoreArg]) {
 			.Ok(_) => .Ok(.())
 			.Err(_) => {
