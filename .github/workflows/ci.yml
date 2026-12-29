@@ -61,8 +61,20 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          if grep -rnE 'std\.ffi|core\.ffi|@Extern|@Link|curl|stty|\bunsafe\b' src --include='*.lin' --exclude='*_test.lin' --exclude='*_bench_test.lin'; then
+          if grep -rnE 'std\.ffi|core\.ffi|@Extern|@Link|\bcurl\b|\bunsafe\b' src --include='*.lin' --exclude='*_test.lin' --exclude='*_bench_test.lin'; then
             echo "non-test source violates pure-Lin boundary"
+            exit 1
+          fi
+          if grep -rnE 'std\.process|Command\.New' src --include='*.lin' --exclude='*_test.lin' --exclude='*_bench_test.lin' --exclude='backend_posix.lin'; then
+            echo "unexpected subprocess usage outside audited src/backend_posix.lin"
+            exit 1
+          fi
+          if grep -rnE '(/bin/(sh|bash|zsh|dash|ksh)|"(sh|bash|zsh|dash|ksh|cmd|cmd\.exe|powershell|powershell\.exe|pwsh|pwsh\.exe)"|\bcmd\.exe\b|powershell\.exe|pwsh\.exe|"-c"|"/c")' src --include='*.lin' --exclude='*_test.lin' --exclude='*_bench_test.lin'; then
+            echo "shell invocation or shell interpolation is disallowed in non-test source"
+            exit 1
+          fi
+          if grep -rnE 'Command\.New\(' src/backend_posix.lin | grep -vE 'Command\.New\("stty"\)'; then
+            echo "src/backend_posix.lin may only invoke argv-only stty"
             exit 1
           fi
           if grep -rnE '(/Use[r]s/|/ho[m]e/|mogu[d]/lin)' . --exclude-dir=.git --exclude-dir=.lin --exclude-dir=.github; then
