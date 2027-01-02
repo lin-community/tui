@@ -1,6 +1,6 @@
 [package]
 name = "tui"
-version = "0.1.5"
+version = "0.1.6"
 lin = ">=0.22.0"
 entry = "src"
 description = "Zero-dependency pure-Lin fullscreen terminal UI framework with double-buffered ANSI diff rendering, Sans-IO VT100/CSI/SGR-mouse input decoding, Elm-style state flow, and built-in widgets."

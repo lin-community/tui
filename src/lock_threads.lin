@@ -1,24 +1,17 @@
-//! Binary semaphore lock implementation for threaded targets.
+//! Native mutex lock implementation for threaded targets.
 
 @file:When(BuildTarget.HAS_THREADS)
 
 struct TuiLock {
-	ch: Channel[Bool]
+	mu: Mutex[Unit]
 }
 
-/// Creates a pre-seeded capacity-1 `Channel[Bool]` binary semaphore.
+/// Creates a native `Mutex`-backed lock.
 fun NewLock() -> TuiLock {
-	let ch = Channel[Bool].New(1)
-	_ = ch.TrySend(true)
-	TuiLock{ ch: ch }
+	TuiLock{ mu: Mutex[Unit].New(.()) }
 }
 
-/// Acquires the binary semaphore.
-fun AcquireLock(lock: TuiLock) {
-	_ = <-lock.ch
-}
-
-/// Releases the binary semaphore.
-fun ReleaseLock(lock: TuiLock) {
-	_ = lock.ch.TrySend(true)
+/// Runs `f` while holding `lock`.
+fun WithLock[R](lock: TuiLock, f: () -> R) -> R {
+	lock.mu.With { _ => f() }
 }

@@ -8,10 +8,7 @@ fun NewLock() -> TuiLock {
 	TuiLock{}
 }
 
-fun AcquireLock(lock: TuiLock) {
+fun WithLock[R](lock: TuiLock, f: () -> R) -> R {
 	_ = lock
-}
-
-fun ReleaseLock(lock: TuiLock) {
-	_ = lock
+	f()
 }

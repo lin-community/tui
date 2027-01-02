@@ -23,10 +23,10 @@ Add `tui` to your `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/tui" = "0.1.4"
+"lin-community/tui" = "0.1.6"
 ```
 
-Minimum supported toolchain: `lin >= 0.22.0-rc.1`.
+Minimum supported toolchain: `lin >= 0.22.0`.
 
 ## Quick Start
 
@@ -92,14 +92,14 @@ let events = match tui.ParseInputEvents("\x1b[A\x1b[<0;10;5M".Bytes()) {
 
 ## Performance Benchmarks
 
-Measured with `lin bench . --opt speed --samples 5 --time 200ms` on `Lin 0.22.0-rc.1` (`aarch64-macos`, `samples=5`, `warmup=50ms`, `time=200ms`, 100% pure safe Lin, `0 unsafe`):
+Measured with `lin bench --opt speed --time 100ms --samples 5 .` on `Lin 0.22.0` (`aarch64-macos`, 100% pure safe Lin, `0 unsafe`):
 
-| Benchmark | Baseline (`0.1.3`) | Optimized (`0.1.4`) | Speedup | B/op | allocs/op |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `BenchRenderTableWidget100` | `81.5 us` (`427 B / 10a`) | **`9.4 us`** | **`8.67×`** | `172 B` | `4` |
-| `BenchDiffScreenBuffer80x24` | `41.2 us` (`0 B / 0a`) | **`5.1 us`** | **`8.08×`** | `0 B` | `0` |
-| `BenchLayoutSplitTree` | `2.1 us` (`851 B / 18a`) | **`1.3 us`** | **`1.62×`** | `624 B` | `12` |
-| `BenchParseAnsiInputBurst` | `1.3 us` (`1003 B / 8a`) | **`1.0 us`** | **`1.30×`** | `711 B` | `3` |
+| Benchmark | `0.1.6` Median | `vs pre_opt` (`0.1.5`) | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: |
+| `BenchRenderTableWidget100` | **`10.1 us`** | **`-17.0%`** | `168 B` | `3` |
+| `BenchDiffScreenBuffer80x24` | **`7.0 us`** | **`-0.4%`** | **`0 B`** | **`0`** |
+| `BenchLayoutSplitTree` | **`1.9 us`** | **`-29.7%`** | `624 B` | `12` |
+| `BenchParseAnsiInputBurst` | **`1.4 us`** | **`-9.3%`** | `713 B` | `3` |
 
 ## Known Limitations
 
@@ -111,10 +111,11 @@ Measured with `lin bench . --opt speed --samples 5 --time 200ms` on `Lin 0.22.0-
 
 ```bash
 lin fmt --check .
-lin check --deny-warnings .
+lin check --deny-warnings --include-tests .
 lin test --no-cache -v .
+lin test --no-cache --opt speed -v .
 lin test --no-cache --race -v .
-lin bench . --samples 5 --time 200ms
+lin bench --opt speed --samples 5 --time 100ms .
 ```
 
 ## License

@@ -9,7 +9,7 @@ import std.process
 
 struct PosixSignalGuard {
 	active: ^atomic.Bool
-	stopCh: Channel[Bool]
+	stopCh: Channel[Unit]
 	sub: os.SignalSubscription
 	watcher: Task[Unit]
 	lastSignal: Mutex[?os.Signal]
@@ -96,7 +96,7 @@ def PosixSttyBackend: TerminalBackend {
 				match os.ShutdownSignal() {
 					.Ok(sub) => {
 						let active = box atomic.Bool.New(true)
-						let stopCh = Channel[Bool].New(1)
+						let stopCh = Channel[Unit].New(1)
 						let lastSig: Mutex[?os.Signal] = Mutex[?os.Signal].New(.None)
 						let devFlag = self.deviceFlag
 						let savedCopy = self.savedState
@@ -147,7 +147,7 @@ def PosixSttyBackend: TerminalBackend {
 			.Some(g) => {
 				self.signalGuard = .None
 				shouldRestore = g.active.CompareExchange(true, false)
-				_ = g.stopCh.TrySend(true)
+				_ = g.stopCh.TrySend(.())
 				g.watcher.Join()
 				var sub = g.sub
 				sub.Close()

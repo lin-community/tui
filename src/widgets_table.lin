@@ -147,21 +147,14 @@ def TableWidget {
 		var bodyHeight = inner.height
 		let headerLen = self.headers.Len()
 		if headerLen > 0 {
-			buf.FillRect(
-				Rect{
-					x: inner.x
-					y: y
-					width: inner.width
-					height: 1
-				},
-				Cell{ ch: " "; style: self.headerStyle },
-			)
+			let headerStyleBits = PackStyle(self.headerStyle)
+			buf.FillRowPacked(inner.x, y, inner.width, headerStyleBits | BLANK_PACKED)
 			var x = inner.x
 			var c: I64 = 0
 			for c < colCount {
 				let cw = colWidths[c]
 				if c < headerLen && cw > 0 {
-					buf.WriteText(x, y, self.headers[c], self.headerStyle, cw)
+					buf.WriteTextPacked(x, y, self.headers[c], headerStyleBits, cw)
 				}
 				x += cw + spacing
 				c += 1
@@ -189,26 +182,21 @@ def TableWidget {
 			.None => -1
 		}
 
+		let rowStyleBits = PackStyle(self.rowStyle)
+		let zebraStyleBits = PackStyle(self.zebraStyle)
+		let highlightStyleBits = PackStyle(self.highlightStyle)
 		var r: I64 = 0
 		for r < bodyHeight && start + r < rowCount {
 			let idx = start + r
-			let st = if idx == selIdx {
-				self.highlightStyle
+			let stBits = if idx == selIdx {
+				highlightStyleBits
 			} else if (idx & 1) == 1 {
-				self.zebraStyle
+				zebraStyleBits
 			} else {
-				self.rowStyle
+				rowStyleBits
 			}
 			let rowY = y + r
-			buf.FillRect(
-				Rect{
-					x: inner.x
-					y: rowY
-					width: inner.width
-					height: 1
-				},
-				Cell{ ch: " "; style: st },
-			)
+			buf.FillRowPacked(inner.x, rowY, inner.width, stBits | BLANK_PACKED)
 			let cells = self.rows[idx]
 			let cellLen = cells.Len()
 			var x = inner.x
@@ -216,7 +204,7 @@ def TableWidget {
 			for c < colCount {
 				let cw = colWidths[c]
 				if c < cellLen && cw > 0 {
-					buf.WriteText(x, rowY, cells[c], st, cw)
+					buf.WriteTextPacked(x, rowY, cells[c], stBits, cw)
 				}
 				x += cw + spacing
 				c += 1

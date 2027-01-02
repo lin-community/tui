@@ -101,6 +101,7 @@ def TuiError {
 }
 
 def TuiError: ToString {
+	@Cold
 	pub fun ToString(self) -> String {
 		if self.message.Len() == 0 {
 			return self.kind.ToString()

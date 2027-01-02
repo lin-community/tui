@@ -1,0 +1,165 @@
+//! Packed cell-tag lookup tables and UTF-8 box-drawing classifiers for `ScreenBuffer`.
+
+/// Cached printable ASCII single-byte strings (`0x20..=0x7E`), avoiding per-cell heap allocation.
+const ASCII_CHARS: Slice[String] = [
+	" ",
+	"!",
+	"\"",
+	"#",
+	"$",
+	"%",
+	"&",
+	"'",
+	"(",
+	")",
+	"*",
+	"+",
+	",",
+	"-",
+	".",
+	"/",
+	"0",
+	"1",
+	"2",
+	"3",
+	"4",
+	"5",
+	"6",
+	"7",
+	"8",
+	"9",
+	":",
+	";",
+	"<",
+	"=",
+	">",
+	"?",
+	"@",
+	"A",
+	"B",
+	"C",
+	"D",
+	"E",
+	"F",
+	"G",
+	"H",
+	"I",
+	"J",
+	"K",
+	"L",
+	"M",
+	"N",
+	"O",
+	"P",
+	"Q",
+	"R",
+	"S",
+	"T",
+	"U",
+	"V",
+	"W",
+	"X",
+	"Y",
+	"Z",
+	"[",
+	"\\",
+	"]",
+	"^",
+	"_",
+	"`",
+	"a",
+	"b",
+	"c",
+	"d",
+	"e",
+	"f",
+	"g",
+	"h",
+	"i",
+	"j",
+	"k",
+	"l",
+	"m",
+	"n",
+	"o",
+	"p",
+	"q",
+	"r",
+	"s",
+	"t",
+	"u",
+	"v",
+	"w",
+	"x",
+	"y",
+	"z",
+	"{",
+	"|",
+	"}",
+	"~",
+]
+
+/// Cached single-column box-drawing, gauge, and scrollbar glyphs (`tag 96..=113`).
+const BOX_CHARS: Slice[String] = [
+	"─", "│", "┌", "┐", "└", "┘", "╭", "╮", "╰", "╯", "═", "║", "╔",
+	"╗", "╚", "╝", "█", "┃",
+]
+
+const PACK_BOX_BASE: U64 = 96u64
+const PACK_BOX_END: U64 = 114u64
+const PACK_CH_NON_ASCII: U64 = 127u64
+const PACK_NON_ASCII_MIN: U64 = 127u64 << 57u64
+const PACK_STYLE_MASK: U64 = (1u64 << 57u64) - 1u64
+const BLANK_PACKED: U64 = 1u64 << 57u64
+
+@NoGC
+fun PackBoxUtf8(b1: U8, b2: U8) -> U64 {
+	if b1 == 0x94u8 {
+		match b2 {
+			0x80u8 => PACK_BOX_BASE + 0u64
+			0x82u8 => PACK_BOX_BASE + 1u64
+			0x8Cu8 => PACK_BOX_BASE + 2u64
+			0x90u8 => PACK_BOX_BASE + 3u64
+			0x94u8 => PACK_BOX_BASE + 4u64
+			0x98u8 => PACK_BOX_BASE + 5u64
+			0x83u8 => PACK_BOX_BASE + 17u64
+			_ => PACK_CH_NON_ASCII
+		}
+	} else if b1 == 0x95u8 {
+		match b2 {
+			0xADu8 => PACK_BOX_BASE + 6u64
+			0xAEu8 => PACK_BOX_BASE + 7u64
+			0xB0u8 => PACK_BOX_BASE + 8u64
+			0xAFu8 => PACK_BOX_BASE + 9u64
+			0x90u8 => PACK_BOX_BASE + 10u64
+			0x91u8 => PACK_BOX_BASE + 11u64
+			0x94u8 => PACK_BOX_BASE + 12u64
+			0x97u8 => PACK_BOX_BASE + 13u64
+			0x9Au8 => PACK_BOX_BASE + 14u64
+			0x9Du8 => PACK_BOX_BASE + 15u64
+			_ => PACK_CH_NON_ASCII
+		}
+	} else if b1 == 0x96u8 && b2 == 0x88u8 {
+		PACK_BOX_BASE + 16u64
+	} else {
+		PACK_CH_NON_ASCII
+	}
+}
+
+@NoGC
+fun PackCellTag(ch: String) -> U64 {
+	let bytes = ch.Bytes()
+	let n = bytes.Len()
+	if n == 0 {
+		return 0u64
+	}
+	if n == 1 {
+		let b = bytes[0]
+		if b >= 0x20u8 && b <= 0x7Eu8 {
+			return (b - 0x1Fu8) as U64
+		}
+	} else if n == 3 && bytes[0] == 0xE2u8 {
+		return PackBoxUtf8(bytes[1], bytes[2])
+	}
+	PACK_CH_NON_ASCII
+}

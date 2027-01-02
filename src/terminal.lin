@@ -45,37 +45,26 @@ def MockTerminal {
 
 	/// Returns all ANSI bytes written since creation or the last `ClearOutput()`.
 	pub fun Output(self) -> String {
-		AcquireLock(self.lock)
 		let st = self.state
-		let res = (*st).output.Build()
-		ReleaseLock(self.lock)
-		res
+		WithLock(self.lock) { => (*st).output.Build() }
 	}
 
 	/// Returns the number of `WriteAnsi` calls recorded.
 	pub fun WriteCount(self) -> I64 {
-		AcquireLock(self.lock)
 		let st = self.state
-		let n = (*st).writeCount
-		ReleaseLock(self.lock)
-		n
+		WithLock(self.lock) { => (*st).writeCount }
 	}
 
 	/// Returns the number of `Flush` calls recorded.
 	pub fun FlushCount(self) -> I64 {
-		AcquireLock(self.lock)
 		let st = self.state
-		let n = (*st).flushCount
-		ReleaseLock(self.lock)
-		n
+		WithLock(self.lock) { => (*st).flushCount }
 	}
 
 	/// Clears captured output bytes without resetting dimensions.
 	pub fun ClearOutput(self) {
-		AcquireLock(self.lock)
 		let st = self.state
-		(*st).output.Clear()
-		ReleaseLock(self.lock)
+		WithLock(self.lock) { => (*st).output.Clear() }
 	}
 
 	/// Updates the mock terminal dimensions (e.g., to simulate resize events).
@@ -85,59 +74,65 @@ def MockTerminal {
 			.Ok(_) => {}
 			.Err(e) => return .Err(e)
 		}
-		AcquireLock(self.lock)
 		let st = self.state
-		(*st).width = width
-		(*st).height = height
-		ReleaseLock(self.lock)
+		WithLock(self.lock) { =>
+			(*st).width = width
+			(*st).height = height
+		}
 		.Ok(.())
 	}
 
 	/// Marks this mock terminal closed so subsequent writes/flushes return `TuiErrorKind.Closed`.
 	pub fun Close(self) {
-		AcquireLock(self.lock)
 		let st = self.state
-		(*st).closed = true
-		ReleaseLock(self.lock)
+		WithLock(self.lock) { =>
+			(*st).closed = true
+		}
 	}
 }
 
 def MockTerminal: Terminal {
 	pub fun Size(self) -> Rect ! TuiError {
-		AcquireLock(self.lock)
 		let st = self.state
-		let rect = Rect{
-			x: 0
-			y: 0
-			width: (*st).width
-			height: (*st).height
+		let rect = WithLock(self.lock) { =>
+			Rect{
+				x: 0
+				y: 0
+				width: (*st).width
+				height: (*st).height
+			}
 		}
-		ReleaseLock(self.lock)
 		.Ok(rect)
 	}
 
 	pub fun WriteAnsi(self, data: String) -> Unit ! TuiError {
-		AcquireLock(self.lock)
 		let st = self.state
-		if (*st).closed {
-			ReleaseLock(self.lock)
+		let ok = WithLock(self.lock) { =>
+			if (*st).closed {
+				return false
+			}
+			(*st).output.Append(data)
+			(*st).writeCount += 1
+			true
+		}
+		if !ok {
 			return .Err(TuiError.Closed("mock terminal is closed"))
 		}
-		(*st).output.Append(data)
-		(*st).writeCount += 1
-		ReleaseLock(self.lock)
 		.Ok(.())
 	}
 
 	pub fun Flush(self) -> Unit ! TuiError {
-		AcquireLock(self.lock)
 		let st = self.state
-		if (*st).closed {
-			ReleaseLock(self.lock)
+		let ok = WithLock(self.lock) { =>
+			if (*st).closed {
+				return false
+			}
+			(*st).flushCount += 1
+			true
+		}
+		if !ok {
 			return .Err(TuiError.Closed("mock terminal is closed"))
 		}
-		(*st).flushCount += 1
-		ReleaseLock(self.lock)
 		.Ok(.())
 	}
 }

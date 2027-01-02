@@ -1,168 +1,4 @@
-//! Double-buffered 2D `ScreenBuffer` with `@NoGC` ANSI delta formatting helpers.
-
-/// Cached printable ASCII single-byte strings (`0x20..=0x7E`), avoiding per-cell heap allocation.
-const ASCII_CHARS: Slice[String] = [
-	" ",
-	"!",
-	"\"",
-	"#",
-	"$",
-	"%",
-	"&",
-	"'",
-	"(",
-	")",
-	"*",
-	"+",
-	",",
-	"-",
-	".",
-	"/",
-	"0",
-	"1",
-	"2",
-	"3",
-	"4",
-	"5",
-	"6",
-	"7",
-	"8",
-	"9",
-	":",
-	";",
-	"<",
-	"=",
-	">",
-	"?",
-	"@",
-	"A",
-	"B",
-	"C",
-	"D",
-	"E",
-	"F",
-	"G",
-	"H",
-	"I",
-	"J",
-	"K",
-	"L",
-	"M",
-	"N",
-	"O",
-	"P",
-	"Q",
-	"R",
-	"S",
-	"T",
-	"U",
-	"V",
-	"W",
-	"X",
-	"Y",
-	"Z",
-	"[",
-	"\\",
-	"]",
-	"^",
-	"_",
-	"`",
-	"a",
-	"b",
-	"c",
-	"d",
-	"e",
-	"f",
-	"g",
-	"h",
-	"i",
-	"j",
-	"k",
-	"l",
-	"m",
-	"n",
-	"o",
-	"p",
-	"q",
-	"r",
-	"s",
-	"t",
-	"u",
-	"v",
-	"w",
-	"x",
-	"y",
-	"z",
-	"{",
-	"|",
-	"}",
-	"~",
-]
-
-/// Cached single-column box-drawing, gauge, and scrollbar glyphs (`tag 96..=113`).
-const BOX_CHARS: Slice[String] = [
-	"─", "│", "┌", "┐", "└", "┘", "╭", "╮", "╰", "╯", "═", "║", "╔",
-	"╗", "╚", "╝", "█", "┃",
-]
-
-const PACK_BOX_BASE: U64 = 96u64
-const PACK_BOX_END: U64 = 114u64
-const PACK_CH_NON_ASCII: U64 = 127u64
-const PACK_NON_ASCII_MIN: U64 = 127u64 << 57u64
-const PACK_STYLE_MASK: U64 = (1u64 << 57u64) - 1u64
-const BLANK_PACKED: U64 = 1u64 << 57u64
-
-@NoGC
-fun PackBoxUtf8(b1: U8, b2: U8) -> U64 {
-	if b1 == 0x94u8 {
-		match b2 {
-			0x80u8 => PACK_BOX_BASE + 0u64
-			0x82u8 => PACK_BOX_BASE + 1u64
-			0x8Cu8 => PACK_BOX_BASE + 2u64
-			0x90u8 => PACK_BOX_BASE + 3u64
-			0x94u8 => PACK_BOX_BASE + 4u64
-			0x98u8 => PACK_BOX_BASE + 5u64
-			0x83u8 => PACK_BOX_BASE + 17u64
-			_ => PACK_CH_NON_ASCII
-		}
-	} else if b1 == 0x95u8 {
-		match b2 {
-			0xADu8 => PACK_BOX_BASE + 6u64
-			0xAEu8 => PACK_BOX_BASE + 7u64
-			0xB0u8 => PACK_BOX_BASE + 8u64
-			0xAFu8 => PACK_BOX_BASE + 9u64
-			0x90u8 => PACK_BOX_BASE + 10u64
-			0x91u8 => PACK_BOX_BASE + 11u64
-			0x94u8 => PACK_BOX_BASE + 12u64
-			0x97u8 => PACK_BOX_BASE + 13u64
-			0x9Au8 => PACK_BOX_BASE + 14u64
-			0x9Du8 => PACK_BOX_BASE + 15u64
-			_ => PACK_CH_NON_ASCII
-		}
-	} else if b1 == 0x96u8 && b2 == 0x88u8 {
-		PACK_BOX_BASE + 16u64
-	} else {
-		PACK_CH_NON_ASCII
-	}
-}
-
-@NoGC
-fun PackCellTag(ch: String) -> U64 {
-	let bytes = ch.Bytes()
-	let n = bytes.Len()
-	if n == 0 {
-		return 0u64
-	}
-	if n == 1 {
-		let b = bytes[0]
-		if b >= 0x20u8 && b <= 0x7Eu8 {
-			return (b - 0x1Fu8) as U64
-		}
-	} else if n == 3 && bytes[0] == 0xE2u8 {
-		return PackBoxUtf8(bytes[1], bytes[2])
-	}
-	PACK_CH_NON_ASCII
-}
+//! Double-buffered 2D `ScreenBuffer` storage and cell/text writers.
 
 struct ScreenBufferState {
 	width: I64
@@ -192,196 +28,6 @@ fun EnsureExtraChars(st: ^ScreenBufferState) {
 /// A 2D grid of terminal `Cell` values backed by a flat row-major buffer.
 pub struct ScreenBuffer {
 	state: ^ScreenBufferState
-}
-
-/// Writes base-10 digits of non-negative `val` into `dst` starting at `pos`, returning new `pos`.
-@NoGC
-fun WriteDecU8(val: I64, var dst: Array[U8, 64], pos: I64) -> I64 {
-	var n = val
-	if n <= 0 {
-		dst[pos] = b'0'
-		return pos + 1
-	}
-	var tmp = Array[U8, 20].Zero()
-	var len: I64 = 0
-	for n > 0 && len < 20 {
-		tmp[len] = (b'0' as I64 + n % 10) as U8
-		n = n / 10
-		len += 1
-	}
-	var p = pos
-	var i = len - 1
-	for i >= 0 && p < 64 {
-		dst[p] = tmp[i]
-		p += 1
-		i -= 1
-	}
-	p
-}
-
-/// Writes CSI cursor-position sequence `\x1b[<row>;<col>H` (1-based) into `dst`.
-@NoGC
-fun FormatCursorMove(row1: I64, col1: I64, var dst: Array[U8, 64]) -> I64 {
-	dst[0] = 0x1Bu8
-	dst[1] = b'['
-	var p = WriteDecU8(row1, var dst, 2)
-	dst[p] = b';'
-	p = WriteDecU8(col1, var dst, p + 1)
-	dst[p] = b'H'
-	p + 1
-}
-
-/// Writes a single ANSI color SGR parameter (without trailing `;` or `m`) into `dst`.
-@NoGC
-fun WriteColorSgr(color: Color, isBg: Bool, var dst: Array[U8, 64], pos: I64) -> I64 {
-	var p = pos
-	match color {
-		.Default => {
-			dst[p] = if isBg { b'4' } else { b'3' }
-			dst[p + 1] = b'9'
-			p + 2
-		}
-		.Ansi16(code) => {
-			let c = code as I64
-			let sgr = if isBg {
-				if c < 8 { 40 + c } else { 100 + (c - 8) }
-			} else {
-				if c < 8 { 30 + c } else { 90 + (c - 8) }
-			}
-			WriteDecU8(sgr, var dst, p)
-		}
-		.Index256(idx) => {
-			dst[p] = if isBg { b'4' } else { b'3' }
-			dst[p + 1] = b'8'
-			dst[p + 2] = b';'
-			dst[p + 3] = b'5'
-			dst[p + 4] = b';'
-			WriteDecU8(idx as I64, var dst, p + 5)
-		}
-		.Rgb(r, g, b) => {
-			dst[p] = if isBg { b'4' } else { b'3' }
-			dst[p + 1] = b'8'
-			dst[p + 2] = b';'
-			dst[p + 3] = b'2'
-			dst[p + 4] = b';'
-			p = WriteDecU8(r as I64, var dst, p + 5)
-			dst[p] = b';'
-			p = WriteDecU8(g as I64, var dst, p + 1)
-			dst[p] = b';'
-			WriteDecU8(b as I64, var dst, p + 1)
-		}
-	}
-}
-
-/// Returns `true` when transitioning from `cur` to `next` requires disabling an active attribute.
-@NoGC
-fun StyleNeedsReset(cur: CellStyle, next: CellStyle) -> Bool {
-	if cur.bold && !next.bold {
-		return true
-	}
-	if cur.dim && !next.dim {
-		return true
-	}
-	if cur.italic && !next.italic {
-		return true
-	}
-	if cur.underline && !next.underline {
-		return true
-	}
-	if cur.reverse && !next.reverse {
-		return true
-	}
-	false
-}
-
-/// Encodes minimal SGR transition from `cur` to `next` into `dst`, returning byte count.
-@NoGC
-fun FormatStyleTransition(cur: CellStyle, next: CellStyle, var dst: Array[U8, 64]) -> I64 {
-	if next.IsDefault() {
-		dst[0] = 0x1Bu8
-		dst[1] = b'['
-		dst[2] = b'0'
-		dst[3] = b'm'
-		return 4
-	}
-	var base = cur
-	let needReset = StyleNeedsReset(cur, next)
-	dst[0] = 0x1Bu8
-	dst[1] = b'['
-	var p: I64 = 2
-	var wrote = false
-	if needReset {
-		dst[p] = b'0'
-		p += 1
-		wrote = true
-		base = CellStyle{}
-	}
-	if next.bold && !base.bold {
-		if wrote {
-			dst[p] = b';'
-			p += 1
-		}
-		dst[p] = b'1'
-		p += 1
-		wrote = true
-	}
-	if next.dim && !base.dim {
-		if wrote {
-			dst[p] = b';'
-			p += 1
-		}
-		dst[p] = b'2'
-		p += 1
-		wrote = true
-	}
-	if next.italic && !base.italic {
-		if wrote {
-			dst[p] = b';'
-			p += 1
-		}
-		dst[p] = b'3'
-		p += 1
-		wrote = true
-	}
-	if next.underline && !base.underline {
-		if wrote {
-			dst[p] = b';'
-			p += 1
-		}
-		dst[p] = b'4'
-		p += 1
-		wrote = true
-	}
-	if next.reverse && !base.reverse {
-		if wrote {
-			dst[p] = b';'
-			p += 1
-		}
-		dst[p] = b'7'
-		p += 1
-		wrote = true
-	}
-	if !ColorEq(next.fg, base.fg) {
-		if wrote {
-			dst[p] = b';'
-			p += 1
-		}
-		p = WriteColorSgr(next.fg, false, var dst, p)
-		wrote = true
-	}
-	if !ColorEq(next.bg, base.bg) {
-		if wrote {
-			dst[p] = b';'
-			p += 1
-		}
-		p = WriteColorSgr(next.bg, true, var dst, p)
-		wrote = true
-	}
-	if !wrote {
-		return 0
-	}
-	dst[p] = b'm'
-	p + 1
 }
 
 def ScreenBuffer {
@@ -506,6 +152,38 @@ def ScreenBuffer {
 		.Some(Cell{ ch: ch; style: UnpackStyle(p) })
 	}
 
+	/// Internal fast writer filling a single horizontal span with a pre-encoded non-extra cell.
+	@NoGC
+	fun FillRowPacked(self, x: I64, y: I64, width: I64, packedVal: U64) {
+		let st = self.state
+		let w = (*st).width
+		let h = (*st).height
+		if y < 0 || y >= h || width <= 0 {
+			return
+		}
+		let x0 = if x < 0 { 0 } else { x }
+		let xEnd = x + width
+		let x1 = if xEnd > w { w } else { xEnd }
+		if x0 >= x1 {
+			return
+		}
+		let packedSl = (*st).packed.AsSlice()
+		let rowBase = y * w
+		var cx = x0
+		for x1 - cx >= 4 {
+			let idx = rowBase + cx
+			packedSl[idx] = packedVal
+			packedSl[idx + 1] = packedVal
+			packedSl[idx + 2] = packedVal
+			packedSl[idx + 3] = packedVal
+			cx += 4
+		}
+		for cx < x1 {
+			packedSl[rowBase + cx] = packedVal
+			cx += 1
+		}
+	}
+
 	/// Fills every cell inside `area` (clipped to buffer bounds) with `cell`.
 	pub fun FillRect(self, area: Rect, cell: Cell) {
 		let st = self.state
@@ -564,6 +242,11 @@ def ScreenBuffer {
 	/// Wide CJK characters occupy two cells (`ch` followed by a `""` continuation cell).
 	/// Control characters are escaped (`ESC` -> `^[`) or replaced so text cannot hijack the terminal.
 	pub fun WriteText(self, x: I64, y: I64, text: String, style: CellStyle, maxWidth: I64) {
+		self.WriteTextPacked(x, y, text, PackStyle(style), maxWidth)
+	}
+
+	/// Internal fast writer using pre-packed `styleBits`.
+	fun WriteTextPacked(self, x: I64, y: I64, text: String, styleBits: U64, maxWidth: I64) {
 		let st = self.state
 		let w = (*st).width
 		let h = (*st).height
@@ -575,7 +258,6 @@ def ScreenBuffer {
 		if n == 0 {
 			return
 		}
-		let styleBits = PackStyle(style)
 		let packedSl = (*st).packed.AsSlice()
 		let rowBase = y * w
 		var i: I64 = 0
@@ -674,130 +356,6 @@ def ScreenBuffer {
 				col += 1
 				i += step.len
 			}
-		}
-	}
-
-	/// Renders minimal ANSI escape sequences needed to update a terminal from `prev` to `self`.
-	pub fun DiffAnsi(self, prev: ScreenBuffer, noColor: Bool) -> String {
-		var sb = StringBuilder.WithCapacity(256)
-		self.DiffAnsiInto(prev, noColor, var sb)
-		sb.Build()
-	}
-
-	/// Appends minimal ANSI escape sequences from `prev` to `self` into caller-owned `out`.
-	pub fun DiffAnsiInto(self, prev: ScreenBuffer, noColor: Bool, var out: StringBuilder) {
-		let curSt = self.state
-		let prevSt = prev.state
-		let w = (*curSt).width
-		let h = (*curSt).height
-		let prevW = (*prevSt).width
-		let prevH = (*prevSt).height
-		let sameDims = w == prevW && h == prevH
-		let curPacked = (*curSt).packed.AsSlice()
-		let prevPacked = (*prevSt).packed.AsSlice()
-		let curHasExtra = (*curSt).hasExtra
-		let prevHasExtra = (*prevSt).hasExtra
-		let curExtra = (*curSt).extraChars.AsSlice()
-		let prevExtra = (*prevSt).extraChars.AsSlice()
-		var curX: I64 = -1
-		var curY: I64 = -1
-		var curStyle = CellStyle{}
-		var curStyleBits: U64 = 0u64
-		var dirtyStyle = false
-		var cmdBuf = Array[U8, 64].Zero()
-
-		var y: I64 = 0
-		for y < h {
-			let rowBase = y * w
-			var x: I64 = 0
-			for x < w {
-				let idx = rowBase + x
-				if sameDims {
-					if !noColor {
-						if x + 4 <= w {
-							let p0 = curPacked[idx]
-							let p1 = curPacked[idx + 1]
-							let p2 = curPacked[idx + 2]
-							let p3 = curPacked[idx + 3]
-							if ((p0 ^ prevPacked[idx]) | (p1 ^ prevPacked[idx + 1]) |
-									(p2 ^ prevPacked[idx + 2]) | (p3 ^ prevPacked[idx + 3])) == 0u64 &&
-									p0 < PACK_NON_ASCII_MIN && p1 < PACK_NON_ASCII_MIN &&
-									p2 < PACK_NON_ASCII_MIN && p3 < PACK_NON_ASCII_MIN {
-								x += 4
-								continue
-							}
-						}
-						let p = curPacked[idx]
-						if p == prevPacked[idx] {
-							if p < PACK_NON_ASCII_MIN ||
-									(curHasExtra && prevHasExtra && curExtra[idx] == prevExtra[idx]) {
-								x += 1
-								continue
-							}
-						}
-					} else {
-						let pTag = curPacked[idx] >> 57u64
-						if pTag == (prevPacked[idx] >> 57u64) {
-							if pTag != PACK_CH_NON_ASCII ||
-									(curHasExtra && prevHasExtra && curExtra[idx] == prevExtra[idx]) {
-								x += 1
-								continue
-							}
-						}
-					}
-				}
-				let p = curPacked[idx]
-				let tag = p >> 57u64
-				if tag != 0u64 {
-					if x != curX || y != curY {
-						let n = FormatCursorMove(y + 1, x + 1, var cmdBuf)
-						out.AppendSlice(cmdBuf.AsSlice()[0..n])
-						curX = x
-						curY = y
-					}
-					if !noColor {
-						let pStyle = p & PACK_STYLE_MASK
-						if pStyle != curStyleBits {
-							let cellStyle = UnpackStyle(pStyle)
-							let n = FormatStyleTransition(curStyle, cellStyle, var cmdBuf)
-							if n > 0 {
-								out.AppendSlice(cmdBuf.AsSlice()[0..n])
-							}
-							curStyle = cellStyle
-							curStyleBits = pStyle
-							dirtyStyle = pStyle != 0u64
-						}
-					}
-					if tag <= 95u64 {
-						out.AppendByte((tag + 0x1Fu64) as U8)
-						curX += 1
-					} else if tag < PACK_BOX_END {
-						out.Append(BOX_CHARS[(tag - PACK_BOX_BASE) as I64])
-						curX += 1
-					} else {
-						let rawCh = if curHasExtra { curExtra[idx] } else { " " }
-						let safe = SanitizeCellChar(rawCh)
-						if safe.Len() == 0 {
-							out.AppendByte(b' ')
-							curX += 1
-						} else {
-							out.Append(safe)
-							let step = DecodeUtf8At(safe.Bytes(), 0)
-							let cw = if step.valid {
-								CharDisplayWidth(step.code)
-							} else {
-								1
-							}
-							curX += if cw > 0 { cw } else { 1 }
-						}
-					}
-				}
-				x += 1
-			}
-			y += 1
-		}
-		if !noColor && dirtyStyle {
-			out.Append("\x1B[0m")
 		}
 	}
 
